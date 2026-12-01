@@ -134,11 +134,12 @@ std::string OdbcUtils::GetQueryDuckdbColumns(const string &catalog_filter, const
                 WHEN data_type='VARCHAR'
                     OR data_type='BLOB' THEN character_maximum_length
                 WHEN data_type LIKE '%INT%' THEN numeric_precision
-                WHEN data_type like 'DECIMAL%' THEN numeric_precision
+                -- numeric_precision is a BIGINT, a DECIMAL can be wider than an INTEGER COLUMN_SIZE can report
+                WHEN data_type like 'DECIMAL%' THEN LEAST(numeric_precision, 2147483647)
                 WHEN data_type='FLOAT'
                     OR data_type='DOUBLE' THEN numeric_precision
                 ELSE NULL
-            END AS "COLUMN_SIZE",
+            END::INTEGER AS "COLUMN_SIZE",
             CASE
                 WHEN data_type='DATE' THEN 4
                 WHEN data_type LIKE 'TIMESTAMP%' THEN 8
