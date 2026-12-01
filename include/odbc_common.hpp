@@ -17,6 +17,8 @@
 #undef RemoveDirectory
 // an access right, which would shadow cxx::StatementType::DELETE
 #undef DELETE
+// an empty function-like macro from winbase.h, which would break the Yield() members of the scan exec inputs
+#undef Yield
 #endif
 
 #include "duckdb_cpp/duckdb_cpp.hpp"
