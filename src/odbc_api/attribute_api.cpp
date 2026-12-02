@@ -635,9 +635,7 @@ static SQLRETURN SetStmtAttrInternal(SQLHSTMT statement_handle, SQLINTEGER attri
 		return SQL_SUCCESS;
 	}
 	case SQL_ATTR_ROW_BIND_TYPE: {
-		if (value_ptr == nullptr) {
-			return SQL_ERROR;
-		}
+		// the value is an integer and not a pointer: the length of a row, or SQL_BIND_BY_COLUMN, which is zero
 		hstmt->row_desc->ard->header.sql_desc_bind_type = static_cast<SQLINTEGER>(reinterpret_cast<SQLLEN>(value_ptr));
 		return SQL_SUCCESS;
 	}

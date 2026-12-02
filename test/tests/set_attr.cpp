@@ -33,6 +33,16 @@ TEST_CASE("Test SQL_ATTR_ROW_BIND_TYPE and SQL_ATTR_MAX_LENGTH attributes in SQL
 		REQUIRE(row_len == buf);
 	}
 
+	// Column-wise binding, the default, can be set again: SQL_BIND_BY_COLUMN is zero, which is not a null pointer
+	EXECUTE_AND_CHECK("SQLSetStmtAttr (SQL_ATTR_ROW_BIND_TYPE)", hstmt, SQLSetStmtAttr, hstmt, SQL_ATTR_ROW_BIND_TYPE,
+	                  ConvertToSQLPOINTER(static_cast<uint64_t>(SQL_BIND_BY_COLUMN)), SQL_IS_INTEGER);
+	{
+		SQLULEN buf = 42;
+		EXECUTE_AND_CHECK("SQLGetStmtAttr (SQL_ATTR_ROW_BIND_TYPE)", hstmt, SQLGetStmtAttr, hstmt,
+		                  SQL_ATTR_ROW_BIND_TYPE, &buf, sizeof(buf), nullptr);
+		REQUIRE(buf == SQL_BIND_BY_COLUMN);
+	}
+
 	// Check that SQL_ATTR_MAX_LENGTH client attr cant be set and is preserved
 	SQLULEN max_len_buf = 1;
 	EXECUTE_AND_CHECK("SQLGetStmtAttr (SQL_ATTR_MAX_LENGTH)", hstmt, SQLGetStmtAttr, hstmt, SQL_ATTR_MAX_LENGTH,

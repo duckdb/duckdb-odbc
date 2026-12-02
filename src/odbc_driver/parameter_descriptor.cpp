@@ -408,7 +408,12 @@ SQLRETURN ParameterDescriptor::SetValueInternal(idx_t rec_idx) {
 	case SQL_DOUBLE:
 		value = duckdb_odbc::make_uniq<Value>(Value::Create(factory, LoadFromSet<double>(dataptr, val_idx)));
 		break;
+	case SQL_DECIMAL:
 	case SQL_NUMERIC: {
+		if (c_type != SQL_C_NUMERIC) {
+			// the buffer is read as a SQL_NUMERIC_STRUCT, which is not what the application bound
+			return SQL_PARAM_ERROR;
+		}
 		auto numeric = (SQL_NUMERIC_STRUCT *)sql_data_ptr + val_idx;
 		dataptr = numeric->val;
 

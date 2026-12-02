@@ -158,7 +158,8 @@ std::string OdbcUtils::GetQueryDuckdbColumns(const string &catalog_filter, const
                 WHEN data_type='DOUBLE' THEN 8
                 ELSE NULL
             END AS "BUFFER_LENGTH",
-            numeric_scale::SMALLINT AS "DECIMAL_DIGITS",
+            -- numeric_scale is a BIGINT, the scale of a wide DECIMAL can be larger than a SMALLINT holds
+            LEAST(numeric_scale, 32767)::SMALLINT AS "DECIMAL_DIGITS",
             numeric_precision_radix::SMALLINT "NUM_PREC_RADIX",
             CASE is_nullable
                 WHEN FALSE THEN 0::SMALLINT
