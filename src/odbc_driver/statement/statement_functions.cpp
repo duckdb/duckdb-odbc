@@ -358,8 +358,56 @@ static SQLRETURN GetInternalValue(duckdb_odbc::OdbcHandleStmt *hstmt, const duck
 		}
 		return SQL_SUCCESS;
 	} catch (std::exception &ex) {
+		// a DECIMAL casts to every numeric type, so the cast only fails for a value that the target does not hold
+		auto is_decimal = val.GetLogicalType().GetTypeId() == LogicalTypeId::DECIMAL;
 		return duckdb_odbc::SetDiagnosticRecord(hstmt, SQL_ERROR, "GetInternalValue", duckdb_odbc::RawErrorMessage(ex),
-		                                        SQLStateType::ST_07006, hstmt->dbc->GetDataSourceName());
+		                                        is_decimal ? SQLStateType::ST_22003 : SQLStateType::ST_07006,
+		                                        hstmt->dbc->GetDataSourceName());
+	}
+}
+
+//! Returns a value as an integer C type. ODBC truncates the fraction of a number that it converts to an integer and
+//! reports that as SQLSTATE 01S07, while the cast of the engine rounds: a DECIMAL that has a fraction is truncated
+//! here, from its text, which also holds for a DECIMAL wider than 38 digits.
+template <class SRC, class DEST = SRC>
+static SQLRETURN GetIntegerValue(duckdb_odbc::OdbcHandleStmt *hstmt, const duckdb_odbc::Value &val, LogicalTypeId type,
+                                 SQLPOINTER target_value_ptr, SQLLEN *str_len_or_ind_ptr) {
+	auto val_type = val.GetLogicalType();
+	if (val_type.GetTypeId() != LogicalTypeId::DECIMAL || val_type.GetDecimalScale() == 0) {
+		return GetInternalValue<SRC, DEST>(hstmt, val, type, target_value_ptr, str_len_or_ind_ptr);
+	}
+	try {
+		auto &factory = hstmt->dbc->conn->GetFactory();
+		// the text of a DECIMAL is its digits, with a sign when negative and a decimal point before the fraction
+		auto text = duckdb_odbc::ValueToString(factory, val);
+		auto point = text.find('.');
+		bool negative = !text.empty() && text[0] == '-';
+		auto whole = text.substr(negative ? 1 : 0, point == std::string::npos ? point : point - (negative ? 1 : 0));
+		bool truncated = point != std::string::npos && text.find_first_not_of('0', point + 1) != std::string::npos;
+		if (whole.find_first_not_of('0') == std::string::npos) {
+			// also for a negative value: its whole part is zero, which an unsigned type holds
+			whole = "0";
+		} else if (negative) {
+			whole = "-" + whole;
+		}
+		auto casted_value =
+		    duckdb_odbc::CreateVarchar(factory, whole).Cast(factory, duckdb_odbc::CreateType(factory, type)).Get<SRC>();
+		Store<DEST>(casted_value, (duckdb_odbc::data_ptr_t)target_value_ptr);
+		if (str_len_or_ind_ptr) {
+			*str_len_or_ind_ptr = sizeof(casted_value);
+		}
+		if (truncated) {
+			std::string msg = "Fractional truncation: the fraction of the " + val_type.ToText() +
+			                  " value is not returned in an integer type";
+			return duckdb_odbc::SetDiagnosticRecord(hstmt, SQL_SUCCESS_WITH_INFO, "SQLGetData", msg,
+			                                        SQLStateType::ST_01S07, hstmt->dbc->GetDataSourceName());
+		}
+		return SQL_SUCCESS;
+	} catch (std::exception &ex) {
+		// the whole part of the value does not fit the integer type
+		std::string msg = "Numeric value out of range: " + duckdb_odbc::RawErrorMessage(ex);
+		return duckdb_odbc::SetDiagnosticRecord(hstmt, SQL_ERROR, "SQLGetData", msg, SQLStateType::ST_22003,
+		                                        hstmt->dbc->GetDataSourceName());
 	}
 }
 
@@ -644,18 +692,18 @@ SQLRETURN duckdb_odbc::GetDataStmtResult(OdbcHandleStmt *hstmt, SQLUSMALLINT col
 	switch (target_type_resolved) {
 	case SQL_C_SHORT:
 	case SQL_C_SSHORT:
-		return GetInternalValue<int16_t, SQLSMALLINT>(hstmt, val, LogicalTypeId::SMALLINT, target_value_ptr,
-		                                              str_len_or_ind_ptr);
+		return GetIntegerValue<int16_t, SQLSMALLINT>(hstmt, val, LogicalTypeId::SMALLINT, target_value_ptr,
+		                                             str_len_or_ind_ptr);
 	case SQL_C_USHORT:
-		return GetInternalValue<uint16_t, SQLUSMALLINT>(hstmt, val, LogicalTypeId::USMALLINT, target_value_ptr,
-		                                                str_len_or_ind_ptr);
+		return GetIntegerValue<uint16_t, SQLUSMALLINT>(hstmt, val, LogicalTypeId::USMALLINT, target_value_ptr,
+		                                               str_len_or_ind_ptr);
 	case SQL_C_LONG:
 	case SQL_C_SLONG:
-		return GetInternalValue<int32_t, SQLINTEGER>(hstmt, val, LogicalTypeId::INTEGER, target_value_ptr,
-		                                             str_len_or_ind_ptr);
+		return GetIntegerValue<int32_t, SQLINTEGER>(hstmt, val, LogicalTypeId::INTEGER, target_value_ptr,
+		                                            str_len_or_ind_ptr);
 	case SQL_C_ULONG:
-		return GetInternalValue<uint32_t, SQLUINTEGER>(hstmt, val, LogicalTypeId::UINTEGER, target_value_ptr,
-		                                               str_len_or_ind_ptr);
+		return GetIntegerValue<uint32_t, SQLUINTEGER>(hstmt, val, LogicalTypeId::UINTEGER, target_value_ptr,
+		                                              str_len_or_ind_ptr);
 	case SQL_C_FLOAT:
 		return GetInternalValue<float, SQLREAL>(hstmt, val, LogicalTypeId::FLOAT, target_value_ptr, str_len_or_ind_ptr);
 	case SQL_C_DOUBLE:
@@ -671,18 +719,18 @@ SQLRETURN duckdb_odbc::GetDataStmtResult(OdbcHandleStmt *hstmt, SQLUSMALLINT col
 	}
 	case SQL_C_TINYINT:
 	case SQL_C_STINYINT:
-		return GetInternalValue<int8_t, SQLSCHAR>(hstmt, val, LogicalTypeId::TINYINT, target_value_ptr,
-		                                          str_len_or_ind_ptr);
+		return GetIntegerValue<int8_t, SQLSCHAR>(hstmt, val, LogicalTypeId::TINYINT, target_value_ptr,
+		                                         str_len_or_ind_ptr);
 	case SQL_C_UTINYINT:
-		return GetInternalValue<uint8_t, uint8_t>(hstmt, val, LogicalTypeId::UTINYINT, target_value_ptr,
-		                                          str_len_or_ind_ptr);
+		return GetIntegerValue<uint8_t, uint8_t>(hstmt, val, LogicalTypeId::UTINYINT, target_value_ptr,
+		                                         str_len_or_ind_ptr);
 	case SQL_C_SBIGINT:
-		return GetInternalValue<int64_t, SQLBIGINT>(hstmt, val, LogicalTypeId::BIGINT, target_value_ptr,
-		                                            str_len_or_ind_ptr);
+		return GetIntegerValue<int64_t, SQLBIGINT>(hstmt, val, LogicalTypeId::BIGINT, target_value_ptr,
+		                                           str_len_or_ind_ptr);
 	case SQL_C_UBIGINT:
 		// case SQL_C_BOOKMARK: // same ODBC type (\\TODO we don't support bookmark types)
-		return GetInternalValue<uint64_t, SQLUBIGINT>(hstmt, val, LogicalTypeId::UBIGINT, target_value_ptr,
-		                                              str_len_or_ind_ptr);
+		return GetIntegerValue<uint64_t, SQLUBIGINT>(hstmt, val, LogicalTypeId::UBIGINT, target_value_ptr,
+		                                             str_len_or_ind_ptr);
 	case SQL_C_WCHAR: {
 		std::string val_str = duckdb_odbc::ValueToString(factory, val);
 		// We need to convert the result to UTF-16 to get its length (in bytes) even if we are not going to return it

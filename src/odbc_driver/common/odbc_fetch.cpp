@@ -205,6 +205,15 @@ duckdb_odbc::Value OdbcFetch::GetValue(SQLUSMALLINT col_idx) {
 	return current_chunk->GetVector(col_idx).GetValue(static_cast<idx_t>(chunk_row));
 }
 
+//! The outcome of a fetch that had the outcome `ret` so far and `other` for its next column or row: an error is kept
+//! over a warning and a warning over a success, so that a later column or row that converts does not hide them.
+static SQLRETURN MostSevere(SQLRETURN ret, SQLRETURN other) {
+	if (other == SQL_ERROR || (other == SQL_SUCCESS_WITH_INFO && ret != SQL_ERROR)) {
+		return other;
+	}
+	return ret;
+}
+
 SQLRETURN OdbcFetch::Fetch(OdbcHandleStmt *hstmt, SQLULEN fetch_orientation, SQLLEN fetch_offset) {
 	if (cursor_type == SQL_CURSOR_FORWARD_ONLY && fetch_orientation != SQL_FETCH_NEXT) {
 		return SetDiagnosticRecord(hstmt, SQL_ERROR, "Fetch",
@@ -262,9 +271,7 @@ SQLRETURN OdbcFetch::Fetch(OdbcHandleStmt *hstmt, SQLULEN fetch_orientation, SQL
 			row_ret = OdbcFetch::RowWise(hstmt, rowset_idx);
 		}
 		// report the most severe outcome of the rowset's rows
-		if (row_ret == SQL_ERROR || (row_ret == SQL_SUCCESS_WITH_INFO && ret != SQL_ERROR)) {
-			ret = row_ret;
-		}
+		ret = MostSevere(ret, row_ret);
 	}
 	for (idx_t norow_idx = rowset_idx; norow_idx < rowset_size; norow_idx++) {
 		SetRowStatus(norow_idx, SQL_ROW_NOROW);
@@ -313,11 +320,12 @@ SQLRETURN OdbcFetch::ColumnWise(OdbcHandleStmt *hstmt, idx_t rowset_idx) {
 			}
 		}
 
-		ret = duckdb_odbc::GetDataStmtResult(hstmt, static_cast<SQLUSMALLINT>(col_idx + 1), bound_col.type,
-		                                     target_val_addr, bound_col.len, target_len_addr);
-		if (!SQL_SUCCEEDED(ret)) {
+		auto col_ret = duckdb_odbc::GetDataStmtResult(hstmt, static_cast<SQLUSMALLINT>(col_idx + 1), bound_col.type,
+		                                              target_val_addr, bound_col.len, target_len_addr);
+		if (!SQL_SUCCEEDED(col_ret)) {
 			SetRowStatus(rowset_idx, SQL_ROW_ERROR);
 		}
+		ret = MostSevere(ret, col_ret);
 	}
 
 	return ret;
@@ -342,11 +350,12 @@ SQLRETURN OdbcFetch::RowWise(OdbcHandleStmt *hstmt, idx_t rowset_idx) {
 		// pointer would hand GetData a non-null garbage address from the second row on
 		uint8_t *target_len_addr = bound_col.strlen_or_ind ? (uint8_t *)bound_col.strlen_or_ind + row_offset : nullptr;
 
-		ret = duckdb_odbc::GetDataStmtResult(hstmt, static_cast<SQLUSMALLINT>(col_idx + 1), bound_col.type,
-		                                     target_val_addr, bound_col.len, (SQLLEN *)target_len_addr);
-		if (!SQL_SUCCEEDED(ret)) {
+		auto col_ret = duckdb_odbc::GetDataStmtResult(hstmt, static_cast<SQLUSMALLINT>(col_idx + 1), bound_col.type,
+		                                              target_val_addr, bound_col.len, (SQLLEN *)target_len_addr);
+		if (!SQL_SUCCEEDED(col_ret)) {
 			SetRowStatus(rowset_idx, SQL_ROW_ERROR);
 		}
+		ret = MostSevere(ret, col_ret);
 	}
 
 	return ret;
