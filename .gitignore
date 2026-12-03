@@ -1,9 +1,9 @@
 /.idea
 /.vscode
 /build
-/cmake-build-debug
+/configure
+/target
 /scripts/__pycache__
 /*.db
 /test/tests/dotnet-linux/bin
 /test/tests/dotnet-linux/obj
-/test/sql/storage_version/storage_version.dbtest.duckdb

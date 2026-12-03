@@ -22,21 +22,34 @@ jobs:
   format-check:
     name: Format Check
     runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-slim' || 'ubuntu-latest' }}
-    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'vendoring-')) }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: |
-          python -m pip install --user --break-system-packages \
-            black==25.1.0        \
-            clang_format==11.0.1 \
-            cmake-format==0.6.13
-          export PATH=~/.local/bin:$PATH
-          python -m pip show black
-          python -m pip show cmake_format
-          python -m pip show clang_format
-          which clang-format
-          clang-format --version
-          make format-check-silent
+      - name: Rust format
+        run: |
+          rustup component add rustfmt
+          make format-check
+      - name: Python format
+        run: |
+          python -m pip install --user --break-system-packages black==25.1.0
+          ~/.local/bin/black --check --skip-string-normalization --line-length 120 scripts test
+
+  clippy:
+    name: Clippy
+    runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-latest' }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update -y -q
+          sudo apt-get install -y -q unixodbc-dev libclang-dev
+      - name: Clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --workspace --all-targets --features duckdb_odbc/bundled -- -D warnings

@@ -1,50 +1,62 @@
-.PHONY: release debug test clean format tidy tidy
+.PHONY: all configure debug release test test_debug test_release unittest format-fix format-check clippy isql_test pyodbc_test clean clean_all
 
-GENERATOR=
-ifeq ($(GEN),ninja)
-	GENERATOR=-G "Ninja"
-	FORCE_COLOR=-DFORCE_COLORED_OUTPUT=1
+PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+
+# The driver is built like a Rust C API extension, but it is a plain cdylib: no metadata footer, no LOAD entrypoint.
+EXTENSION_NAME=duckdb_odbc
+TARGET_DUCKDB_VERSION=v2.1.0
+
+all: configure debug
+
+include extension-ci-tools/makefiles/c_api_extensions/base.Makefile
+include extension-ci-tools/makefiles/c_api_extensions/rust.Makefile
+
+TARGET_INFO+=--package duckdb_odbc
+
+# BUNDLED=1 compiles DuckDB into the driver; otherwise libduckdb is linked (see .cargo/config.toml).
+CARGO_FEATURES=
+ifneq ($(BUNDLED),)
+	CARGO_FEATURES=--features bundled
+	TARGET_INFO+=$(CARGO_FEATURES)
 endif
 
-ODBC_CONFIG_FLAG=
-ifneq ($(ODBC_CONFIG),)
-	ODBC_CONFIG_FLAG=-DODBC_CONFIG=${ODBC_CONFIG}
-endif
+configure: venv platform
 
-OSX_BUILD_AMD64_FLAG=
-ifneq ($(OSX_BUILD_AMD64),)
-	OSX_BUILD_AMD64_FLAG=-DOSX_BUILD_AMD64=1
-endif
+# build/<profile>/libduckdb_odbc.so (duckdb_odbc.dll on Windows)
+debug: build_extension_library_debug
+release: build_extension_library_release
 
-release:
-	mkdir -p build/release
-	cd build/release && cmake -DCMAKE_BUILD_TYPE=Release $(GENERATOR) $(ODBC_CONFIG_FLAG) $(OSX_BUILD_AMD64_FLAG) ../.. && cmake --build . --config Release
+DEBUG_DRIVER=$(PROJ_DIR)$(EXTENSION_BUILD_PATH)/debug/$(EXTENSION_LIB_FILENAME)
+RELEASE_DRIVER=$(PROJ_DIR)$(EXTENSION_BUILD_PATH)/release/$(EXTENSION_LIB_FILENAME)
 
-debug:
-	mkdir -p build/debug
-	cd build/debug && cmake -DCMAKE_BUILD_TYPE=Debug $(GENERATOR) $(ODBC_CONFIG_FLAG) $(OSX_BUILD_AMD64_FLAG) ../.. && cmake --build . --config Debug
+test: test_debug
+test_debug: debug unittest
+	DUCKDB_ODBC_DRIVER=$(DEBUG_DRIVER) cargo test --no-fail-fast -p duckdb_odbc_tests
+test_release: release unittest
+	DUCKDB_ODBC_DRIVER=$(RELEASE_DRIVER) cargo test --release --no-fail-fast -p duckdb_odbc_tests
+
+unittest:
+	cargo test -p duckdb_odbc -p odbc-defs $(CARGO_FEATURES)
+
+# isql and pyodbc through the unixODBC driver manager, with private odbc.ini / odbcinst.ini files.
+ODBC_TEST_DIR=$(PROJ_DIR)build/odbc_test
+ISQL_DRIVER?=$(DEBUG_DRIVER)
+
+isql_test:
+	$(PROJ_DIR)test/run_isql_tests.sh $(ISQL_DRIVER) $(ODBC_TEST_DIR)/isql
+
+pyodbc_test: check_configure
+	$(PYTHON_VENV_BIN) -m pip install pyodbc
+	PYTHON=$(PROJ_DIR)$(PYTHON_VENV_BIN) $(PROJ_DIR)test/run_pyodbc_tests.sh $(ISQL_DRIVER) $(ODBC_TEST_DIR)/pyodbc
 
 format-fix:
-	rm -rf src/amalgamation/*
-	python3 scripts/format.py --all --fix --noconfirm
+	cargo fmt --all
 
 format-check:
-	python3 scripts/format.py --all --check
+	cargo fmt --all -- --check
 
-format-check-silent:
-	python3 scripts/format.py --all --check --silent
+clippy:
+	cargo clippy --workspace --all-targets -- -D warnings
 
-tidy-check:
-	mkdir -p ./build/tidy && \
-	cd build/tidy && \
-	cmake -DCLANG_TIDY=1 ../.. && \
-	python3 ../../scripts/run-clang-tidy.py -quiet ${TIDY_THREAD_PARAMETER} ${TIDY_BINARY_PARAMETER}
-
-tidy-fix:
-	mkdir -p ./build/tidy && \
-	cd build/tidy && \
-	cmake -DCLANG_TIDY=1 ../.. && \
-	python3 ../../scripts/run-clang-tidy.py -fix
-
-clean:
-	rm -rf build
+clean: clean_build clean_rust
+clean_all: clean_configure clean
