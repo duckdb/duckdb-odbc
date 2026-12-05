@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "session_init.hpp"
+#include "widechar.hpp"
 
 using namespace duckdb_odbc;
 
@@ -93,6 +94,8 @@ const std::vector<std::string> Connect::IGNORE_KEYS = {
     "uid",                // used by default for ODBC sources in Excel
     "pwd",                // likewise uid
 };
+
+const std::string Connect::ANSI_CODEPAGE_OPTION = "ansi_codepage";
 
 bool Connect::SetSuccessWithInfo(SQLRETURN ret) {
 	if (!SQL_SUCCEEDED(ret)) {
@@ -226,6 +229,11 @@ SQLRETURN Connect::SetConnection() {
 #if defined ODBC_LINK_ODBCINST || defined WIN32
 	ReadFromIniFile();
 #endif
+	SQLRETURN codepage_ret = SetAnsiCodePage();
+	if (!SQL_SUCCEEDED(codepage_ret)) {
+		return codepage_ret;
+	}
+
 	std::string database = GetOptionFromConfigMap("database", IN_MEMORY_PATH);
 	dbc->SetDatabaseName(database);
 
@@ -248,6 +256,7 @@ SQLRETURN Connect::SetConnection() {
 	config_map.erase("dsn");
 	config_map.erase(SessionInit::SQL_FILE_OPTION);
 	config_map.erase(SessionInit::SQL_FILE_SHA256_OPTION);
+	config_map.erase(ANSI_CODEPAGE_OPTION);
 
 	// Remove 'enable_external_access' option because it is handled separately
 	config_map.erase("enable_external_access");
@@ -373,6 +382,7 @@ Connect::Connect(OdbcHandleDbc *dbc_p, string input_str_p) : dbc(dbc_p), input_s
 	seen_config_options["dsn"] = false;
 	seen_config_options[SessionInit::SQL_FILE_OPTION] = false;
 	seen_config_options[SessionInit::SQL_FILE_SHA256_OPTION] = false;
+	seen_config_options[ANSI_CODEPAGE_OPTION] = false;
 }
 
 std::string Connect::GetOptionFromConfigMap(const std::string &option_name, const std::string &default_val) {
@@ -385,6 +395,45 @@ std::string Connect::GetOptionFromConfigMap(const std::string &option_name, cons
 	auto it = config_map.find(option_name);
 	D_ASSERT(it != config_map.end());
 	return it->second;
+}
+
+SQLRETURN Connect::SetAnsiCodePage() {
+	std::string option = GetOptionFromConfigMap(ANSI_CODEPAGE_OPTION);
+	std::string value = StringUtil::Lower(OdbcUtils::TrimString(option));
+	if (value.empty() || value == "auto") {
+		dbc->ansi_codepage_auto = true;
+		return SQL_SUCCESS;
+	}
+
+	uint32_t codepage = 0;
+	if (value == "utf8" || value == "utf-8") {
+		codepage = widechar::CODEPAGE_UTF8;
+	} else if (value == "system") {
+		codepage = widechar::codepage_system();
+	} else if (value.length() <= 5 && value.find_first_not_of("0123456789") == std::string::npos) {
+		codepage = static_cast<uint32_t>(std::stoul(value));
+	} else {
+		return SetDiagnosticRecord(dbc, SQL_ERROR, "SQLDriverConnect",
+		                           "Invalid value '" + option + "' of the option '" + ANSI_CODEPAGE_OPTION +
+		                               "', expected 'auto', 'utf8', 'system' or the number of a code page",
+		                           SQLStateType::ST_HY024, "");
+	}
+
+	if (!widechar::codepage_supported(codepage)) {
+#ifdef _WIN32
+		std::string reason = "it is not installed or does not leave ASCII characters as is";
+#else  // !_WIN32
+		std::string reason = "character data is converted to a code page on Windows only";
+#endif // _WIN32
+		return SetDiagnosticRecord(dbc, SQL_ERROR, "SQLDriverConnect",
+		                           "The code page " + std::to_string(codepage) + " of the option '" +
+		                               ANSI_CODEPAGE_OPTION + "' is not supported: " + reason,
+		                           SQLStateType::ST_HY024, "");
+	}
+
+	dbc->ansi_codepage_auto = false;
+	dbc->ansi_codepage = codepage;
+	return SQL_SUCCESS;
 }
 
 void Connect::NormalizeWindowsPathSeparators(const std::string &option_name) {
