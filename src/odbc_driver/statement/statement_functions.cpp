@@ -758,6 +758,14 @@ SQLRETURN duckdb_odbc::GetDataStmtResult(OdbcHandleStmt *hstmt, SQLUSMALLINT col
 	}
 	case SQL_C_CHAR: {
 		std::string val_str = duckdb_odbc::ValueToString(factory, val);
+		// The application may expect the data in an ANSI code page instead of UTF-8
+		uint32_t codepage = hstmt->dbc->GetCharCodePage();
+		if (!duckdb_odbc::widechar::utf8_to_codepage(codepage, val_str)) {
+			return duckdb_odbc::SetDiagnosticRecord(hstmt, SQL_ERROR, "SQLGetData",
+			                                        "Could not convert the character data to the code page " +
+			                                            std::to_string(codepage),
+			                                        SQLStateType::ST_22018, hstmt->dbc->GetDataSourceName());
+		}
 		return GetVariableValue(col_or_param_num, hstmt, target_value_ptr, buffer_length, str_len_or_ind_ptr,
 		                        val_str.c_str(), val_str.length());
 	}
