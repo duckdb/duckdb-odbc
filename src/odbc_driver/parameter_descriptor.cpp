@@ -272,6 +272,14 @@ static duckdb_odbc::cxx::int128_t ToInt128(int64_t value) {
 	return duckdb_odbc::cxx::int128_t {static_cast<uint64_t>(value), value < 0 ? -1 : 0};
 }
 
+void ParameterDescriptor::CharDataToUTF8(std::string &str) {
+	// The application may pass the data in an ANSI code page instead of UTF-8
+	uint32_t codepage = stmt->dbc->GetCharCodePage();
+	if (!duckdb_odbc::widechar::codepage_to_utf8(codepage, str)) {
+		throw std::runtime_error("Could not convert the character data from the code page " + std::to_string(codepage));
+	}
+}
+
 SQLRETURN ParameterDescriptor::SetValueInternal(idx_t rec_idx) {
 	auto &factory = stmt->dbc->conn->GetFactory();
 	auto val_idx = paramset_idx;
@@ -323,9 +331,10 @@ SQLRETURN ParameterDescriptor::SetValueInternal(idx_t rec_idx) {
 			if (*sql_ind_ptr_val_set == SQL_NTS) {
 				*sql_ind_ptr_val_set = strlen(str_data);
 			}
-			value = duckdb_odbc::make_uniq<Value>(
-			    duckdb_odbc::CreateVarchar(factory, duckdb_odbc::OdbcUtils::ConvertSQLCHARToString(
-			                                            reinterpret_cast<SQLCHAR *>(str_data), *sql_ind_ptr_val_set)));
+			auto str = duckdb_odbc::OdbcUtils::ConvertSQLCHARToString(reinterpret_cast<SQLCHAR *>(str_data),
+			                                                          *sql_ind_ptr_val_set);
+			CharDataToUTF8(str);
+			value = duckdb_odbc::make_uniq<Value>(duckdb_odbc::CreateVarchar(factory, str));
 		}
 		SetValue(std::move(*value), rec_idx);
 		return SQL_PARAM_SUCCESS;
@@ -342,8 +351,12 @@ SQLRETURN ParameterDescriptor::SetValueInternal(idx_t rec_idx) {
 			*sql_ind_ptr_val_set = strlen(str_data);
 		}
 		auto str_len = *sql_ind_ptr_val_set;
-		value = duckdb_odbc::make_uniq<Value>(duckdb_odbc::CreateVarchar(
-		    factory, duckdb_odbc::OdbcUtils::ConvertSQLCHARToString(reinterpret_cast<SQLCHAR *>(str_data), str_len)));
+		auto str = duckdb_odbc::OdbcUtils::ConvertSQLCHARToString(reinterpret_cast<SQLCHAR *>(str_data), str_len);
+		if (c_type == SQL_C_DEFAULT) {
+			// the default C type of the character SQL types is SQL_C_CHAR
+			CharDataToUTF8(str);
+		}
+		value = duckdb_odbc::make_uniq<Value>(duckdb_odbc::CreateVarchar(factory, str));
 		break;
 	}
 	case SQL_WCHAR:

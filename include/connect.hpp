@@ -29,6 +29,8 @@ public:
 	SQLRETURN SetConnection();
 	std::string GetOptionFromConfigMap(const std::string &key, const std::string &default_val = std::string());
 	void NormalizeWindowsPathSeparators(const std::string &option_name);
+	// Sets the encoding of the SQL_C_CHAR data from the 'ansi_codepage' option
+	SQLRETURN SetAnsiCodePage();
 
 	// getters
 	std::string GetInputStr() {
@@ -41,6 +43,8 @@ public:
 private:
 	// Ignore keys automatically added by Excel, PowerBI and other popular ODBC clients
 	static const std::vector<std::string> IGNORE_KEYS;
+	// The encoding of the SQL_C_CHAR data: 'auto', 'utf8', 'system' or the number of a code page
+	static const std::string ANSI_CODEPAGE_OPTION;
 
 	OdbcHandleDbc *dbc;
 	std::string input_str;
