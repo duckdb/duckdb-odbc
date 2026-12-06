@@ -18,34 +18,180 @@ OdbcFetch::~OdbcFetch() {
 	chunks.clear();
 }
 
-SQLRETURN OdbcFetch::Prefetch(OdbcHandleStmt *hstmt, QueryResult &result) {
+SQLRETURN OdbcFetch::Prefetch(OdbcHandleStmt *hstmt, QueryResult &result, idx_t max_rows, bool &finished) {
+	finished = false;
+	std::deque<unique_ptr<DataChunk>> read_chunks;
+	idx_t read_rows = 0;
 	try {
-		while (true) {
+		while (read_rows <= max_rows) {
 			auto chunk = result.FetchChunk();
 			if (!chunk || chunk.GetRowCount() == 0) {
+				finished = true;
 				break;
 			}
-			pending_chunks.push_back(make_uniq<DataChunk>(std::move(chunk)));
+			read_rows += chunk.GetRowCount();
+			read_chunks.push_back(make_uniq<DataChunk>(std::move(chunk)));
 		}
 	} catch (std::exception &ex) {
-		pending_chunks.clear();
 		hstmt->open = false;
 		hstmt->result_error = duckdb_odbc::ErrorMessage(ex);
 		return SetDiagnosticRecord(hstmt, SQL_ERROR, "SQLExecute", hstmt->result_error,
 		                           duckdb_odbc::SQLStateType::ST_HY000, hstmt->dbc->GetDataSourceName());
 	}
+	std::lock_guard<std::mutex> buffer_lock(buffer_mutex);
+	pending_chunks = std::move(read_chunks);
 	return SQL_SUCCESS;
 }
 
+void OdbcFetch::Stream(unique_ptr<QueryResult> result) {
+	D_ASSERT(!hstmt_ref->dbc->streaming_stmt);
+	{
+		std::lock_guard<std::mutex> buffer_lock(buffer_mutex);
+		stream = std::move(result);
+	}
+	hstmt_ref->dbc->streaming_stmt = hstmt_ref;
+}
+
+void OdbcFetch::CloseStream() {
+	unique_ptr<QueryResult> closed;
+	{
+		std::lock_guard<std::mutex> buffer_lock(buffer_mutex);
+		closed = std::move(stream);
+	}
+	if (closed && hstmt_ref->dbc->streaming_stmt == hstmt_ref) {
+		hstmt_ref->dbc->streaming_stmt = nullptr;
+	}
+	// the result is destroyed here, while the connection is held
+}
+
+void OdbcFetch::FailStream(const std::string &error, bool canceled) {
+	{
+		std::lock_guard<std::mutex> buffer_lock(buffer_mutex);
+		stream_error = error;
+		stream_canceled = canceled;
+	}
+	CloseStream();
+}
+
+//! The error of a result that is not read to its end because its statement was canceled
+static const char *const CANCELED_MESSAGE = "Operation canceled";
+
+bool OdbcFetch::Materialize(OdbcHandleStmt *requester) {
+	// the stream is only changed holding the connection, which the caller does
+	if (!stream) {
+		return true;
+	}
+	std::deque<unique_ptr<DataChunk>> read_chunks;
+	std::string error;
+	bool canceled = false;
+	bool requester_canceled = false;
+	try {
+		while (true) {
+			if (cancel_requested.load()) {
+				// the result was abandoned by SQLCancel: it is not read into memory, its query ends here
+				error = CANCELED_MESSAGE;
+				canceled = true;
+				break;
+			}
+			if (requester && requester->odbc_fetcher->IsCancelRequested()) {
+				// SQLCancel of the statement that waits for the connection: the stream is not interrupted, it is the
+				// result of another statement
+				requester_canceled = true;
+				break;
+			}
+			auto chunk = stream->FetchChunk();
+			if (!chunk || chunk.GetRowCount() == 0) {
+				break;
+			}
+			read_chunks.push_back(make_uniq<DataChunk>(std::move(chunk)));
+		}
+	} catch (cxx::InterruptException &ex) {
+		error = duckdb_odbc::ErrorMessage(ex);
+		canceled = true;
+	} catch (std::exception &ex) {
+		// the error of the statement that is streamed, not of the one that needs the connection
+		error = duckdb_odbc::ErrorMessage(ex);
+	}
+	{
+		std::lock_guard<std::mutex> buffer_lock(buffer_mutex);
+		for (auto &chunk : read_chunks) {
+			pending_chunks.push_back(std::move(chunk));
+		}
+	}
+	if (requester_canceled) {
+		// the stream stays open, with the chunks read so far pending
+		return false;
+	}
+	if (!error.empty()) {
+		FailStream(error, canceled);
+	} else {
+		CloseStream();
+	}
+	return true;
+}
+
+bool OdbcFetch::TakePendingChunk(unique_ptr<DataChunk> &chunk, std::string &error, bool &canceled) {
+	std::lock_guard<std::mutex> buffer_lock(buffer_mutex);
+	if (!pending_chunks.empty()) {
+		chunk = std::move(pending_chunks.front());
+		pending_chunks.pop_front();
+		return false;
+	}
+	error = stream_error;
+	canceled = stream_canceled;
+	return error.empty() && stream != nullptr;
+}
+
 SQLRETURN OdbcFetch::FetchNext(OdbcHandleStmt *hstmt) {
-	if (pending_chunks.empty()) {
+	if (resultset_end) {
+		return SQL_NO_DATA;
+	}
+	unique_ptr<DataChunk> chunk;
+	std::string error;
+	bool canceled = false;
+	if (TakePendingChunk(chunk, error, canceled)) {
+		// the next chunk is read from DuckDB, which needs the connection, without ending the stream
+		ConnectionGuard connection(*hstmt->dbc, hstmt);
+		// another statement may have used the connection first, reading the rest of the stream into memory
+		if (TakePendingChunk(chunk, error, canceled)) {
+			if (cancel_requested.load()) {
+				// SQLCancel was called between two fetches: the query is still running, it ends here
+				error = CANCELED_MESSAGE;
+				canceled = true;
+				FailStream(error, canceled);
+			} else {
+				try {
+					auto next_chunk = stream->FetchChunk();
+					if (next_chunk && next_chunk.GetRowCount() > 0) {
+						chunk = make_uniq<DataChunk>(std::move(next_chunk));
+					} else {
+						// the end of the result, the connection is free for another one
+						CloseStream();
+					}
+				} catch (cxx::InterruptException &ex) {
+					// SQLCancel was called while the chunk was read
+					error = duckdb_odbc::ErrorMessage(ex);
+					canceled = true;
+					FailStream(error, canceled);
+				} catch (std::exception &ex) {
+					error = duckdb_odbc::ErrorMessage(ex);
+					FailStream(error, canceled);
+				}
+			}
+		}
+	}
+	if (!error.empty()) {
+		return SetDiagnosticRecord(hstmt, SQL_ERROR, "SQLFetch", error,
+		                           canceled ? duckdb_odbc::SQLStateType::ST_HY008 : duckdb_odbc::SQLStateType::ST_HY000,
+		                           hstmt->dbc->GetDataSourceName());
+	}
+	if (!chunk) {
 		resultset_end = true;
 		return SQL_NO_DATA;
 	}
 	chunk_begins.push_back(fetched_rows);
-	fetched_rows += pending_chunks.front()->GetRowCount();
-	chunks.emplace_back(std::move(pending_chunks.front()));
-	pending_chunks.pop_front();
+	fetched_rows += chunk->GetRowCount();
+	chunks.emplace_back(std::move(chunk));
 	return SQL_SUCCESS;
 }
 
@@ -362,8 +508,25 @@ SQLRETURN OdbcFetch::RowWise(OdbcHandleStmt *hstmt, idx_t rowset_idx) {
 }
 
 void OdbcFetch::ClearChunks() {
+	bool streaming;
+	{
+		std::lock_guard<std::mutex> buffer_lock(buffer_mutex);
+		streaming = stream != nullptr;
+	}
+	if (streaming) {
+		// only this statement starts a stream of its own, while another one may end it meanwhile
+		ConnectionGuard connection(*hstmt_ref->dbc, hstmt_ref);
+		CloseStream();
+	}
+	{
+		std::lock_guard<std::mutex> buffer_lock(buffer_mutex);
+		pending_chunks.clear();
+		stream_error.clear();
+		stream_canceled = false;
+	}
+	// a cancel is for the result that the statement had when it was requested
+	cancel_requested.store(false);
 	chunks.clear();
-	pending_chunks.clear();
 	chunk_begins.clear();
 	fetched_rows = 0;
 	current_chunk = nullptr;

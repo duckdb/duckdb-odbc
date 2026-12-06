@@ -31,6 +31,8 @@ public:
 	void NormalizeWindowsPathSeparators(const std::string &option_name);
 	// Sets the encoding of the SQL_C_CHAR data from the 'ansi_codepage' option
 	SQLRETURN SetAnsiCodePage();
+	// Enables or disables the streaming of the query results from the 'odbc_stream_results' option
+	SQLRETURN SetStreamResults();
 
 	// getters
 	std::string GetInputStr() {
@@ -45,6 +47,8 @@ private:
 	static const std::vector<std::string> IGNORE_KEYS;
 	// The encoding of the SQL_C_CHAR data: 'auto', 'utf8', 'system' or the number of a code page
 	static const std::string ANSI_CODEPAGE_OPTION;
+	// ODBC-local option to enable or disable the streaming of the query results: 'true' (default) or 'false'
+	static const std::string STREAM_RESULTS_OPTION;
 
 	OdbcHandleDbc *dbc;
 	std::string input_str;

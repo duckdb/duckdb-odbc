@@ -572,6 +572,8 @@ SQLRETURN SQL_API SQLCopyDesc(SQLHDESC source_desc_handle, SQLHDESC target_desc_
 	}
 	auto source_desc = (OdbcHandleDesc *)source_desc_handle;
 	auto target_desc = (OdbcHandleDesc *)target_desc_handle;
+	// the statements of the connection can be allocated and freed on other threads
+	std::lock_guard<std::mutex> stmts_lock(source_desc->dbc->stmts_mutex);
 	// Check if source descriptor is an APD, ARD
 	for (auto stmt : source_desc->dbc->vec_stmt_ref) {
 		if (target_desc == stmt->row_desc->ird.get()) {

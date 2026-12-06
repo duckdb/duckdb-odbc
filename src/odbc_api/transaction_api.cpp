@@ -30,7 +30,8 @@ SQLRETURN SQL_API SQLEndTran(SQLSMALLINT handle_type, SQLHANDLE handle, SQLSMALL
 	switch (completion_type) {
 	case SQL_COMMIT:
 	case SQL_ROLLBACK:
-		// the results were read in full when their statements were executed: they can still be fetched after
+		// the results can still be fetched after: they are read in full when their statements are executed, or, for
+		// the one that is still streamed, before the transaction ends
 		try {
 			dbc->EndTransaction(completion_type == SQL_COMMIT);
 			return SQL_SUCCESS;

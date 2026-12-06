@@ -9,6 +9,7 @@
 
 #include "duckdb_v2.h"
 
+using duckdb_odbc::ConnectionGuard;
 using duckdb_odbc::OdbcDiagnostic;
 using duckdb_odbc::OdbcHandle;
 using duckdb_odbc::OdbcHandleDbc;
@@ -46,15 +47,63 @@ OdbcHandle &OdbcHandle::operator=(const OdbcHandle &other) {
 	return *this;
 }
 
+//! ConnectionGuard functions ************************************************
+ConnectionGuard::ConnectionGuard(OdbcHandleDbc &dbc_p, OdbcHandleStmt *hstmt)
+    : dbc(dbc_p), lock(dbc_p.conn_mutex), previous_stmt(nullptr) {
+	// the connection is held for the dbc itself (hstmt is null) also by the calls that run for a statement
+	previous_stmt = hstmt ? dbc.running_stmt.exchange(hstmt) : dbc.running_stmt.load();
+}
+
+ConnectionGuard::~ConnectionGuard() {
+	dbc.running_stmt.store(previous_stmt);
+}
+
 //! OdbcHandleDbc functions ***************************************************
 OdbcHandleDbc::~OdbcHandleDbc() {
 	// this is needed because some applications may not call SQLFreeHandle
-	for (auto stmt : vec_stmt_ref) {
+	auto stmts = std::move(vec_stmt_ref);
+	vec_stmt_ref.clear();
+	for (auto stmt : stmts) {
 		delete stmt;
 	}
 }
 
+void OdbcHandleDbc::AddStmtRef(OdbcHandleStmt *stmt) {
+	std::lock_guard<std::mutex> lock(stmts_mutex);
+	vec_stmt_ref.emplace_back(stmt);
+}
+
+void OdbcHandleDbc::Disconnect() {
+	ConnectionGuard connection(*this, nullptr);
+	vector<OdbcHandleStmt *> stmts;
+	{
+		std::lock_guard<std::mutex> lock(stmts_mutex);
+		stmts = vec_stmt_ref;
+	}
+	// what the statements hold of the connection must not outlive it
+	for (auto stmt : stmts) {
+		stmt->Close();
+		stmt->stmt.reset();
+	}
+	conn.reset();
+	db.reset();
+}
+
+bool OdbcHandleDbc::MaterializeStream(OdbcHandleStmt *requester) {
+	if (!streaming_stmt) {
+		return true;
+	}
+	if (streaming_stmt == requester) {
+		requester = nullptr;
+	}
+	materializing_stream.store(requester != nullptr);
+	bool materialized = streaming_stmt->odbc_fetcher->Materialize(requester);
+	materializing_stream.store(false);
+	return materialized;
+}
+
 void OdbcHandleDbc::EraseStmtRef(OdbcHandleStmt *stmt) {
+	std::lock_guard<std::mutex> lock(stmts_mutex);
 	// erase the reference from vec_stmt_ref
 	for (duckdb_odbc::idx_t v_idx = 0; v_idx < vec_stmt_ref.size(); ++v_idx) {
 		if (vec_stmt_ref[v_idx] == stmt) {
@@ -65,6 +114,7 @@ void OdbcHandleDbc::EraseStmtRef(OdbcHandleStmt *stmt) {
 }
 
 void OdbcHandleDbc::ResetStmtDescriptors(OdbcHandleDesc *old_desc) {
+	std::lock_guard<std::mutex> lock(stmts_mutex);
 	for (auto stmt : vec_stmt_ref) {
 		if (stmt->param_desc->GetAPD() == old_desc) {
 			stmt->param_desc->ResetCurrentAPD();
@@ -98,10 +148,14 @@ uint32_t OdbcHandleDbc::GetCharCodePage() const {
 
 void OdbcHandleDbc::ExecuteInternal(const std::string &sql) {
 	D_ASSERT(conn);
+	ConnectionGuard connection(*this, nullptr);
+	// DuckDB runs one statement at a time on a connection
+	MaterializeStream(nullptr);
 	conn->Execute(sql).Drain();
 }
 
 void OdbcHandleDbc::SetAutoCommit(bool autocommit_p) {
+	ConnectionGuard connection(*this, nullptr);
 	if (autocommit_p == autocommit) {
 		return;
 	}
@@ -123,9 +177,12 @@ void OdbcHandleDbc::SetAutoCommit(bool autocommit_p) {
 }
 
 void OdbcHandleDbc::EndTransaction(bool commit) {
+	ConnectionGuard connection(*this, nullptr);
 	if (autocommit) {
 		if (commit) {
-			// every statement was already committed
+			// every statement was already committed, but the one whose result is still streamed: its rows can still be
+			// fetched after
+			MaterializeStream(nullptr);
 			return;
 		}
 		// fails: there is no transaction to roll back
@@ -143,6 +200,7 @@ void OdbcHandleDbc::EndTransaction(bool commit) {
 }
 
 void OdbcHandleDbc::EnsureTransaction() {
+	ConnectionGuard connection(*this, nullptr);
 	if (autocommit || !conn) {
 		return;
 	}
@@ -178,7 +236,7 @@ OdbcHandleStmt::OdbcHandleStmt(OdbcHandleDbc *dbc_p)
 	D_ASSERT(dbc_p->conn);
 
 	odbc_fetcher = make_uniq<OdbcFetch>(this);
-	dbc->vec_stmt_ref.emplace_back(this);
+	dbc->AddStmtRef(this);
 
 	// Implicit parameter and row descriptor associated with this ODBC handle statement
 	param_desc = make_uniq<ParameterDescriptor>(this);
@@ -186,6 +244,8 @@ OdbcHandleStmt::OdbcHandleStmt(OdbcHandleDbc *dbc_p)
 }
 
 OdbcHandleStmt::~OdbcHandleStmt() {
+	// a result that is still streamed is open on the connection
+	odbc_fetcher->ClearChunks();
 }
 
 void OdbcHandleStmt::Close() {
