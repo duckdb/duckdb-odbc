@@ -108,12 +108,21 @@ SQLRETURN SQL_API SQLExecDirectW(SQLHSTMT statement_handle, SQLWCHAR *statement_
  * href="https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancel-function?view=sql-server-ver16">Docs</a>
  */
 SQLRETURN SQL_API SQLCancel(SQLHSTMT statement_handle) {
-	duckdb::OdbcHandleStmt *hstmt = nullptr;
-	SQLRETURN ret = ConvertHSTMT(statement_handle, hstmt);
-	if (ret != SQL_SUCCESS) {
-		return ret;
+	// SQLCancel is the one function called while another thread is running a function on the same statement: it must
+	// not change the statement, not even its diagnostics that every other function resets
+	if (!statement_handle) {
+		return SQL_INVALID_HANDLE;
+	}
+	auto hstmt = static_cast<duckdb::OdbcHandleStmt *>(statement_handle);
+	if (hstmt->type != duckdb::OdbcHandleType::STMT) {
+		return SQL_INVALID_HANDLE;
+	}
+	auto dbc = hstmt->dbc;
+	if (!dbc || !dbc->conn) {
+		return SQL_ERROR;
 	}
 
-	hstmt->dbc->conn->Interrupt();
+	// an atomic store, callable from any thread
+	dbc->conn->Interrupt();
 	return SQL_SUCCESS;
 }
