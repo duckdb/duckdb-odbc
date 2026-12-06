@@ -43,6 +43,23 @@ struct OdbcHandleEnv : public OdbcHandle {
 
 struct OdbcHandleStmt;
 struct OdbcHandleDesc;
+struct OdbcHandleDbc;
+
+//! Holds the connection of a dbc for a statement (or for the dbc itself): the statements of a connection can be used
+//! from different threads, while DuckDB runs one statement at a time on a connection and keeps one result open on it.
+//! The statement holding the connection is the one SQLCancel can interrupt.
+class ConnectionGuard {
+public:
+	ConnectionGuard(OdbcHandleDbc &dbc_p, OdbcHandleStmt *hstmt);
+	~ConnectionGuard();
+	ConnectionGuard(const ConnectionGuard &) = delete;
+	ConnectionGuard &operator=(const ConnectionGuard &) = delete;
+
+private:
+	OdbcHandleDbc &dbc;
+	std::unique_lock<std::recursive_mutex> lock;
+	OdbcHandleStmt *previous_stmt;
+};
 
 struct OdbcHandleDbc : public OdbcHandle {
 public:
@@ -51,7 +68,17 @@ public:
 		D_ASSERT(env_p);
 	};
 	~OdbcHandleDbc();
+	void AddStmtRef(OdbcHandleStmt *stmt);
 	void EraseStmtRef(OdbcHandleStmt *stmt);
+	//! Closes the statements and the connection (SQLDisconnect)
+	void Disconnect();
+
+	//! Reads into memory the rest of the result that a statement is streaming, if any. DuckDB keeps one result open on
+	//! a connection: this frees the connection for another statement, while the result can still be fetched from. Must
+	//! be called, holding the connection, before running anything on it: for a statement (`requester`), or for the
+	//! connection itself (null). Returns false when the requester was canceled (SQLCancel) before the connection was
+	//! free.
+	bool MaterializeStream(OdbcHandleStmt *requester);
 	void ResetStmtDescriptors(OdbcHandleDesc *old_desc);
 
 	void SetDatabaseName(const string &db_name);
@@ -90,6 +117,22 @@ public:
 	std::string dsn;
 	// reference to an open statement handled by this connection
 	vector<OdbcHandleStmt *> vec_stmt_ref;
+	//! Guards `vec_stmt_ref`: statements can be allocated and freed while another one holds the connection. Lock
+	//! order: `conn_mutex`, then this mutex.
+	std::mutex stmts_mutex;
+	//! Serializes the use of `conn` and of the state the statements share through it (`streaming_stmt` and the result
+	//! stream itself), see ConnectionGuard. Recursive: the functions that hold it call one another.
+	std::recursive_mutex conn_mutex;
+	//! The statement whose result is still being streamed from the connection, if any. Guarded by `conn_mutex`.
+	OdbcHandleStmt *streaming_stmt = nullptr;
+	//! The statement that holds the connection, the one SQLCancel interrupts. Written holding `conn_mutex`.
+	std::atomic<OdbcHandleStmt *> running_stmt {nullptr};
+	//! Whether the statement that holds the connection is reading the stream of another one into memory: it is not
+	//! interrupted then, that would end the result of the other statement
+	std::atomic<bool> materializing_stream {false};
+	//! The 'odbc_stream_results' connection option: whether the results of the queries are streamed from DuckDB as they
+	//! are fetched, instead of being read into memory in full when the query is executed
+	bool stream_results = true;
 	//! Whether the application uses the ANSI API, the Driver Manager tells it with SQL_ATTR_ANSI_APP
 	bool ansi_app = false;
 	//! The 'ansi_codepage' connection option: by default ('auto') the SQL_C_CHAR data of an ANSI application is in the

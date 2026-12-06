@@ -4,6 +4,7 @@
 #include "odbc_utils.hpp"
 #include "statement_functions.hpp"
 #include "handle_functions.hpp"
+#include "odbc_fetch.hpp"
 #include "widechar.hpp"
 
 #include <regex>
@@ -105,12 +106,29 @@ SQLRETURN SQL_API SQLExecDirectW(SQLHSTMT statement_handle, SQLWCHAR *statement_
  * href="https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancel-function?view=sql-server-ver16">Docs</a>
  */
 SQLRETURN SQL_API SQLCancel(SQLHSTMT statement_handle) {
-	duckdb_odbc::OdbcHandleStmt *hstmt = nullptr;
-	SQLRETURN ret = ConvertHSTMT(statement_handle, hstmt);
-	if (ret != SQL_SUCCESS) {
-		return ret;
+	// SQLCancel is the one function called while another thread is running a function on the same statement: it must
+	// not change the statement, not even its diagnostics that every other function resets
+	if (!statement_handle) {
+		return SQL_INVALID_HANDLE;
+	}
+	auto hstmt = static_cast<duckdb_odbc::OdbcHandleStmt *>(statement_handle);
+	if (hstmt->type != duckdb_odbc::OdbcHandleType::STMT) {
+		return SQL_INVALID_HANDLE;
+	}
+	auto dbc = hstmt->dbc;
+	if (!dbc || !dbc->conn) {
+		return SQL_ERROR;
 	}
 
-	hstmt->dbc->conn->Interrupt();
+	// The query of a result that is streamed runs until the result is read to its end: the stream of the statement is
+	// not read anymore, by the statement itself or by another one that needs the connection. A result that was read in
+	// full is not affected, as for any statement that is doing nothing.
+	hstmt->odbc_fetcher->RequestCancel();
+
+	// The connection is interrupted only when it is held by the statement and for its own query: that would end the
+	// result that another statement is streaming from it otherwise
+	if (dbc->running_stmt.load() == hstmt && !dbc->materializing_stream.load()) {
+		dbc->conn->Interrupt();
+	}
 	return SQL_SUCCESS;
 }

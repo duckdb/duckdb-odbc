@@ -3,7 +3,11 @@
 /build
 /cmake-build-debug
 /scripts/__pycache__
+/test/stream/__pycache__
 /*.db
 /test/tests/dotnet-linux/bin
 /test/tests/dotnet-linux/obj
 /test/sql/storage_version/storage_version.dbtest.duckdb
+/.local/
+/AGENTS.md
+/CLAUDE.md

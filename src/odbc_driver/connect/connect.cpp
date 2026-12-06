@@ -96,6 +96,7 @@ const std::vector<std::string> Connect::IGNORE_KEYS = {
 };
 
 const std::string Connect::ANSI_CODEPAGE_OPTION = "ansi_codepage";
+const std::string Connect::STREAM_RESULTS_OPTION = "odbc_stream_results";
 
 bool Connect::SetSuccessWithInfo(SQLRETURN ret) {
 	if (!SQL_SUCCEEDED(ret)) {
@@ -233,6 +234,10 @@ SQLRETURN Connect::SetConnection() {
 	if (!SQL_SUCCEEDED(codepage_ret)) {
 		return codepage_ret;
 	}
+	SQLRETURN stream_results_ret = SetStreamResults();
+	if (!SQL_SUCCEEDED(stream_results_ret)) {
+		return stream_results_ret;
+	}
 
 	std::string database = GetOptionFromConfigMap("database", IN_MEMORY_PATH);
 	dbc->SetDatabaseName(database);
@@ -257,6 +262,7 @@ SQLRETURN Connect::SetConnection() {
 	config_map.erase(SessionInit::SQL_FILE_OPTION);
 	config_map.erase(SessionInit::SQL_FILE_SHA256_OPTION);
 	config_map.erase(ANSI_CODEPAGE_OPTION);
+	config_map.erase(STREAM_RESULTS_OPTION);
 
 	// Remove 'enable_external_access' option because it is handled separately
 	config_map.erase("enable_external_access");
@@ -383,6 +389,7 @@ Connect::Connect(OdbcHandleDbc *dbc_p, string input_str_p) : dbc(dbc_p), input_s
 	seen_config_options[SessionInit::SQL_FILE_OPTION] = false;
 	seen_config_options[SessionInit::SQL_FILE_SHA256_OPTION] = false;
 	seen_config_options[ANSI_CODEPAGE_OPTION] = false;
+	seen_config_options[STREAM_RESULTS_OPTION] = false;
 }
 
 std::string Connect::GetOptionFromConfigMap(const std::string &option_name, const std::string &default_val) {
@@ -395,6 +402,24 @@ std::string Connect::GetOptionFromConfigMap(const std::string &option_name, cons
 	auto it = config_map.find(option_name);
 	D_ASSERT(it != config_map.end());
 	return it->second;
+}
+
+SQLRETURN Connect::SetStreamResults() {
+	std::string option = GetOptionFromConfigMap(STREAM_RESULTS_OPTION);
+	std::string value = StringUtil::Lower(OdbcUtils::TrimString(option));
+	if (value.empty() || value == "true" || value == "1" || value == "t" || value == "on" || value == "yes" ||
+	    value == "y") {
+		dbc->stream_results = true;
+		return SQL_SUCCESS;
+	}
+	if (value == "false" || value == "0" || value == "f" || value == "off" || value == "no" || value == "n") {
+		dbc->stream_results = false;
+		return SQL_SUCCESS;
+	}
+	return SetDiagnosticRecord(dbc, SQL_ERROR, "SQLDriverConnect",
+	                           "Invalid value '" + option + "' of the option '" + STREAM_RESULTS_OPTION +
+	                               "', expected 'true' or 'false'",
+	                           SQLStateType::ST_HY024, "");
 }
 
 SQLRETURN Connect::SetAnsiCodePage() {

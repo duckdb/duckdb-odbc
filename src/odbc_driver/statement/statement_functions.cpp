@@ -9,6 +9,7 @@
 #include "row_descriptor.hpp"
 #include "widechar.hpp"
 
+using duckdb_odbc::ConnectionGuard;
 using duckdb_odbc::Date;
 using duckdb_odbc::date_t;
 using duckdb_odbc::dtime_t;
@@ -28,6 +29,17 @@ using duckdb_odbc::Timestamp;
 using duckdb_odbc::timestamp_t;
 using duckdb_odbc::Value;
 using duckdb_odbc::vector;
+
+//! Frees the connection, which the caller holds, for the statement to run on it: DuckDB runs one statement at a time
+//! on a connection, so the rest of the result that another statement is streaming from it is read into memory.
+static SQLRETURN FreeConnection(duckdb_odbc::OdbcHandleStmt *hstmt, const std::string &component) {
+	if (!hstmt->dbc->MaterializeStream(hstmt)) {
+		// SQLCancel of this statement, while it was reading the result of the other one
+		return duckdb_odbc::SetDiagnosticRecord(hstmt, SQL_ERROR, component, "Operation canceled",
+		                                        SQLStateType::ST_HY008, hstmt->dbc->GetDataSourceName());
+	}
+	return SQL_SUCCESS;
+}
 
 void duckdb_odbc::PrepareQuery(OdbcHandleStmt *hstmt) {
 	if (hstmt->stmt) {
@@ -137,6 +149,8 @@ SQLRETURN duckdb_odbc::FinalizeStmt(OdbcHandleStmt *hstmt) {
 //! Execute stmt in a batch manner while there is a parameter set to process,
 //! the stmt is executed multiple times when there is a bound array of parameters in INSERT and UPDATE statements
 SQLRETURN duckdb_odbc::BatchExecuteStmt(OdbcHandleStmt *hstmt) {
+	// the parameter sets are executed one after the other, not interleaved with other statements of the connection
+	ConnectionGuard connection(*hstmt->dbc, hstmt);
 	SQLRETURN ret = SQL_SUCCESS;
 	bool skipped_paramset = false;
 	do {
@@ -171,7 +185,8 @@ SQLRETURN duckdb_odbc::BatchExecuteStmt(OdbcHandleStmt *hstmt) {
 	return ret;
 }
 
-//! Runs the statement with the current parameter values and reads its result in full.
+//! Runs the statement with the current parameter values and reads its result: in full, or its first rows when the
+//! result is streamed. The caller holds the connection.
 static SQLRETURN RunStatement(duckdb_odbc::OdbcHandleStmt *hstmt) {
 	auto &dbc = *hstmt->dbc;
 	duckdb_odbc::unique_ptr<duckdb_odbc::QueryResult> res;
@@ -184,8 +199,15 @@ static SQLRETURN RunStatement(duckdb_odbc::OdbcHandleStmt *hstmt) {
 		                                        duckdb_odbc::SQLStateType::ST_42000, dbc.GetDataSourceName());
 	}
 
-	// DuckDB executes a statement as its result is read: read it in full, which frees the connection
-	auto prefetch_ret = hstmt->odbc_fetcher->Prefetch(hstmt, *res);
+	// DuckDB executes a statement as its result is read. Only the result of a query is streamed, as DuckDB does: any
+	// other statement is run to its end here. A result that is not streamed is read in full, which frees the
+	// connection; so is a streamed one that ends within its first rows, and its statement is complete as well then.
+	bool stream_result =
+	    dbc.stream_results && hstmt->stmt->GetStatementType() == duckdb_odbc::cxx::StatementType::SELECT;
+	auto max_rows =
+	    stream_result ? duckdb_odbc::OdbcFetch::STREAM_READ_AHEAD_ROWS : std::numeric_limits<duckdb_odbc::idx_t>::max();
+	bool finished = false;
+	auto prefetch_ret = hstmt->odbc_fetcher->Prefetch(hstmt, *res, max_rows, finished);
 	if (!SQL_SUCCEEDED(prefetch_ret)) {
 		return prefetch_ret;
 	}
@@ -206,6 +228,10 @@ static SQLRETURN RunStatement(duckdb_odbc::OdbcHandleStmt *hstmt) {
 		return duckdb_odbc::SetDiagnosticRecord(hstmt, SQL_ERROR, "SingleExecuteStmt", hstmt->result_error,
 		                                        duckdb_odbc::SQLStateType::ST_HY000, dbc.GetDataSourceName());
 	}
+	if (!finished) {
+		// the rest of the result is read as it is fetched, it stays open on the connection until then
+		hstmt->odbc_fetcher->Stream(std::move(res));
+	}
 	hstmt->has_result = true;
 	return SQL_SUCCESS;
 }
@@ -221,6 +247,8 @@ SQLRETURN duckdb_odbc::SingleExecuteStmt(OdbcHandleStmt *hstmt) {
 		*hstmt->rows_fetched_ptr = 0;
 	}
 
+	// the parameter values are created through the connection, that then runs the statement
+	ConnectionGuard connection(*hstmt->dbc, hstmt);
 	SQLRETURN ret = hstmt->param_desc->GetParamValues();
 	if (ret == SQL_NEED_DATA || ret == SQL_ERROR) {
 		return ret;
@@ -230,6 +258,10 @@ SQLRETURN duckdb_odbc::SingleExecuteStmt(OdbcHandleStmt *hstmt) {
 		return ret;
 	}
 
+	auto free_ret = FreeConnection(hstmt, "SingleExecuteStmt");
+	if (!SQL_SUCCEEDED(free_ret)) {
+		return free_ret;
+	}
 	auto run_ret = RunStatement(hstmt);
 	try {
 		// also when the statement failed: e.g. a COMMIT that failed rolled the transaction back
@@ -1173,6 +1205,13 @@ SQLRETURN duckdb_odbc::ExecDirectStmt(OdbcHandleStmt *hstmt, const std::string &
 	bool success_with_info = false;
 	PrepareQuery(hstmt);
 
+	// the statements are run one after the other, not interleaved with other statements of the connection
+	ConnectionGuard connection(*hstmt->dbc, hstmt);
+	auto free_ret = FreeConnection(hstmt, "SQLExecDirect");
+	if (!SQL_SUCCEEDED(free_ret)) {
+		return free_ret;
+	}
+
 	// Parse all the statements before running any of them
 	vector<unique_ptr<cxx::SqlStatement>> statements;
 	try {
@@ -1211,6 +1250,13 @@ SQLRETURN duckdb_odbc::ExecDirectStmt(OdbcHandleStmt *hstmt, const std::string &
 
 SQLRETURN duckdb_odbc::PrepareStmt(OdbcHandleStmt *hstmt, const std::string &query) {
 	PrepareQuery(hstmt);
+
+	// preparing and binding the statement run on the connection
+	ConnectionGuard connection(*hstmt->dbc, hstmt);
+	auto free_ret = FreeConnection(hstmt, "SQLPrepare");
+	if (!SQL_SUCCEEDED(free_ret)) {
+		return free_ret;
+	}
 
 	vector<unique_ptr<cxx::SqlStatement>> statements;
 	try {
