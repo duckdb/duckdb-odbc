@@ -37,6 +37,9 @@ public:
 private:
 	SQLRETURN SetValue(idx_t rec_idx);
 	void SetValue(Value &value, idx_t val_idx);
+	//! Converts the SQL_C_CHAR data of a parameter from the code page of the application to UTF-8. Returns false,
+	//! with a diagnostic record, when the data cannot be converted.
+	bool CharDataToUTF8(std::string &str);
 	Value GetNextValue(idx_t val_idx);
 	SQLRETURN SetParamIndex();
 	SQLRETURN PutCharData(DescRecord &apd_record, DescRecord &ipd_record, SQLPOINTER data_ptr,

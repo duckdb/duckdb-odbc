@@ -31,6 +31,8 @@ add_executable(
   tests/test_get_info.cpp
   tests/result_conversion.cpp
   tests/test_allowed_paths.cpp
+  tests/test_ansi_codepage.cpp
+  tests/test_cancel.cpp
   tests/test_connect.cpp
   tests/test_long_data.cpp
   tests/test_num_result_cols.cpp

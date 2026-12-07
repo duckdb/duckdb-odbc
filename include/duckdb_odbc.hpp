@@ -77,6 +77,10 @@ public:
 	std::string GetDatabaseName();
 	std::string GetDataSourceName();
 
+	//! The code page of the character data that the application binds as SQL_C_CHAR, which the driver converts to
+	//! and from UTF-8: see the 'ansi_codepage' connection option.
+	uint32_t GetCharCodePage() const;
+
 public:
 	OdbcHandleEnv *env;
 	duckdb::unique_ptr<Connection> conn;
@@ -90,6 +94,12 @@ public:
 	std::string dsn;
 	// reference to an open statement handled by this connection
 	vector<OdbcHandleStmt *> vec_stmt_ref;
+	//! Whether the application uses the ANSI API, the Driver Manager tells it with SQL_ATTR_ANSI_APP
+	bool ansi_app = false;
+	//! The 'ansi_codepage' connection option: by default ('auto') the SQL_C_CHAR data of an ANSI application is in the
+	//! code page of the system and the one of any other application is in UTF-8, otherwise it is in `ansi_codepage`
+	bool ansi_codepage_auto = true;
+	uint32_t ansi_codepage = 0;
 };
 
 struct OdbcBoundCol {

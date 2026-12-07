@@ -5,6 +5,7 @@
 #include "odbc_interval.hpp"
 #include "parameter_descriptor.hpp"
 #include "row_descriptor.hpp"
+#include "widechar.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -94,6 +95,13 @@ std::string OdbcHandleDbc::GetDatabaseName() {
 
 std::string OdbcHandleDbc::GetDataSourceName() {
 	return dsn;
+}
+
+uint32_t OdbcHandleDbc::GetCharCodePage() const {
+	if (!ansi_codepage_auto) {
+		return ansi_codepage;
+	}
+	return ansi_app ? duckdb::widechar::codepage_system() : duckdb::widechar::CODEPAGE_UTF8;
 }
 
 //! OdbcHandleStmt functions **************************************************

@@ -131,6 +131,158 @@ size_t utf16_write_str(SQLRETURN ret, const std::vector<SQLCHAR> &utf8_vec, SQLW
 	return len_chars;
 }
 
+static bool is_ascii(const std::string &str) {
+	const char *buf = str.data();
+	size_t len = str.length();
+	size_t i = 0;
+	for (; i + sizeof(uint64_t) <= len; i += sizeof(uint64_t)) {
+		uint64_t word;
+		std::memcpy(&word, buf + i, sizeof(uint64_t));
+		if ((word & 0x8080808080808080ULL) != 0) {
+			return false;
+		}
+	}
+	for (; i < len; i++) {
+		if ((static_cast<unsigned char>(buf[i]) & 0x80) != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+#ifdef _WIN32
+
+// The conversion functions of Windows take the lengths as ints
+static const size_t codepage_max_len = static_cast<size_t>(std::numeric_limits<int>::max());
+
+uint32_t codepage_system() {
+	return static_cast<uint32_t>(GetACP());
+}
+
+static bool codepage_valid(uint32_t codepage) {
+	return IsValidCodePage(codepage) != 0;
+}
+
+static bool utf16_to_codepage(uint32_t codepage, const std::vector<SQLWCHAR> &in, std::string &out) {
+	out.clear();
+	if (in.empty()) {
+		return true;
+	}
+	if (in.size() > codepage_max_len) {
+		return false;
+	}
+	auto in_buf = reinterpret_cast<const wchar_t *>(in.data());
+	int in_len = static_cast<int>(in.size());
+	// Characters that the code page does not have are replaced with its default character, once for each UTF-16 code
+	// unit. They are not replaced with a similar character ("best fit"), which could turn data into characters that
+	// mean something to the application, such as a fullwidth apostrophe into an apostrophe.
+	DWORD flags = WC_NO_BEST_FIT_CHARS;
+	int out_len = WideCharToMultiByte(codepage, flags, in_buf, in_len, nullptr, 0, nullptr, nullptr);
+	if (out_len <= 0 && GetLastError() == ERROR_INVALID_FLAGS) {
+		// some code pages, such as GB18030 and the ISO-2022 ones, take no flags
+		flags = 0;
+		out_len = WideCharToMultiByte(codepage, flags, in_buf, in_len, nullptr, 0, nullptr, nullptr);
+	}
+	if (out_len <= 0) {
+		return false;
+	}
+	out.resize(static_cast<size_t>(out_len));
+	int written = WideCharToMultiByte(codepage, flags, in_buf, in_len, &out[0], out_len, nullptr, nullptr);
+	if (written <= 0) {
+		return false;
+	}
+	out.resize(static_cast<size_t>(written));
+	return true;
+}
+
+static bool codepage_to_utf16(uint32_t codepage, const std::string &in, std::vector<SQLWCHAR> &out) {
+	out.clear();
+	if (in.empty()) {
+		return true;
+	}
+	if (in.length() > codepage_max_len) {
+		return false;
+	}
+	int in_len = static_cast<int>(in.length());
+	int out_len = MultiByteToWideChar(codepage, 0, in.data(), in_len, nullptr, 0);
+	if (out_len <= 0) {
+		return false;
+	}
+	out.resize(static_cast<size_t>(out_len));
+	int written = MultiByteToWideChar(codepage, 0, in.data(), in_len, reinterpret_cast<wchar_t *>(out.data()), out_len);
+	if (written <= 0) {
+		return false;
+	}
+	out.resize(static_cast<size_t>(written));
+	return true;
+}
+
+#else // !_WIN32
+
+uint32_t codepage_system() {
+	return CODEPAGE_UTF8;
+}
+
+static bool codepage_valid(uint32_t) {
+	return false;
+}
+
+static bool utf16_to_codepage(uint32_t, const std::vector<SQLWCHAR> &, std::string &) {
+	return false;
+}
+
+static bool codepage_to_utf16(uint32_t, const std::string &, std::vector<SQLWCHAR> &) {
+	return false;
+}
+
+#endif // _WIN32
+
+bool codepage_supported(uint32_t codepage) {
+	if (codepage == CODEPAGE_UTF8) {
+		return true;
+	}
+	if (!codepage_valid(codepage)) {
+		return false;
+	}
+	// ASCII strings are not converted, so the code page must leave ASCII as is in both directions
+	std::string ascii;
+	std::vector<SQLWCHAR> ascii_utf16;
+	for (int ch = 1; ch < 0x80; ch++) {
+		ascii.push_back(static_cast<char>(ch));
+		ascii_utf16.push_back(static_cast<SQLWCHAR>(ch));
+	}
+	std::string converted;
+	std::vector<SQLWCHAR> converted_utf16;
+	return utf16_to_codepage(codepage, ascii_utf16, converted) && converted == ascii &&
+	       codepage_to_utf16(codepage, ascii, converted_utf16) && converted_utf16 == ascii_utf16;
+}
+
+bool utf8_to_codepage(uint32_t codepage, std::string &str) {
+	if (codepage == CODEPAGE_UTF8 || is_ascii(str)) {
+		return true;
+	}
+	auto utf16_vec = utf8_to_utf16_lenient(reinterpret_cast<const SQLCHAR *>(str.data()), str.length());
+	std::string converted;
+	if (!utf16_to_codepage(codepage, utf16_vec, converted)) {
+		return false;
+	}
+	str = std::move(converted);
+	return true;
+}
+
+bool codepage_to_utf8(uint32_t codepage, std::string &str) {
+	if (codepage == CODEPAGE_UTF8 || is_ascii(str)) {
+		return true;
+	}
+	std::vector<SQLWCHAR> utf16_vec;
+	if (!codepage_to_utf16(codepage, str, utf16_vec)) {
+		return false;
+	}
+	auto utf8_vec = utf16_to_utf8_lenient(utf16_vec.data(), utf16_vec.size());
+	str.assign(reinterpret_cast<const char *>(utf8_vec.data()), utf8_vec.size());
+	return true;
+}
+
 utf16_conv::utf16_conv(SQLWCHAR *utf16_str, SQLLEN utf16_str_len) {
 	this->utf16_str = utf16_str;
 	if (utf16_str_len == SQL_NTS) {
