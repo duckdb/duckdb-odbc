@@ -7,3 +7,6 @@
 /test/tests/dotnet-linux/bin
 /test/tests/dotnet-linux/obj
 /test/sql/storage_version/storage_version.dbtest.duckdb
+/.local/
+/AGENTS.md
+/CLAUDE.md

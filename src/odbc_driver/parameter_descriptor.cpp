@@ -241,6 +241,19 @@ static T LoadFromSet(duckdb::const_data_ptr_t dataptr, idx_t set_idx) {
 	return duckdb::Load<T>(dataptr + set_idx * sizeof(T));
 }
 
+bool ParameterDescriptor::CharDataToUTF8(std::string &str) {
+	// The application may pass the data in an ANSI code page instead of UTF-8
+	uint32_t codepage = stmt->dbc->GetCharCodePage();
+	if (!duckdb::widechar::codepage_to_utf8(codepage, str)) {
+		duckdb::SetDiagnosticRecord(stmt, SQL_SUCCESS_WITH_INFO, "GetParamValues",
+		                            "Could not convert the character data from the code page " +
+		                                std::to_string(codepage),
+		                            SQLStateType::ST_22018, stmt->dbc->GetDataSourceName());
+		return false;
+	}
+	return true;
+}
+
 SQLRETURN ParameterDescriptor::SetValue(idx_t rec_idx) {
 	auto val_idx = paramset_idx;
 	auto apd_record = &cur_apd->records[rec_idx];
@@ -291,8 +304,12 @@ SQLRETURN ParameterDescriptor::SetValue(idx_t rec_idx) {
 			if (*sql_ind_ptr_val_set == SQL_NTS) {
 				*sql_ind_ptr_val_set = strlen(str_data);
 			}
-			value = Value(
-			    duckdb::OdbcUtils::ConvertSQLCHARToString(reinterpret_cast<SQLCHAR *>(str_data), *sql_ind_ptr_val_set));
+			auto str =
+			    duckdb::OdbcUtils::ConvertSQLCHARToString(reinterpret_cast<SQLCHAR *>(str_data), *sql_ind_ptr_val_set);
+			if (!CharDataToUTF8(str)) {
+				return SQL_PARAM_ERROR;
+			}
+			value = Value(str);
 		}
 		SetValue(value, rec_idx);
 		return SQL_PARAM_SUCCESS;
@@ -309,7 +326,12 @@ SQLRETURN ParameterDescriptor::SetValue(idx_t rec_idx) {
 			*sql_ind_ptr_val_set = strlen(str_data);
 		}
 		auto str_len = *sql_ind_ptr_val_set;
-		value = Value(duckdb::OdbcUtils::ConvertSQLCHARToString(reinterpret_cast<SQLCHAR *>(str_data), str_len));
+		auto str = duckdb::OdbcUtils::ConvertSQLCHARToString(reinterpret_cast<SQLCHAR *>(str_data), str_len);
+		// the default C type of the character SQL types is SQL_C_CHAR
+		if (c_type == SQL_C_DEFAULT && !CharDataToUTF8(str)) {
+			return SQL_PARAM_ERROR;
+		}
+		value = Value(str);
 		break;
 	}
 	case SQL_WCHAR:
