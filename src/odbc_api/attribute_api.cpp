@@ -21,6 +21,13 @@ using duckdb::SQLStateType;
 // Set by MS Access (Jet engine)
 #define VENDOR_MSJET 30002
 
+#ifndef SQL_ATTR_ANSI_APP
+#define SQL_ATTR_ANSI_APP 115
+#endif
+#ifndef SQL_AA_FALSE
+#define SQL_AA_FALSE 0L
+#endif
+
 //===--------------------------------------------------------------------===//
 // SQLGetEnvAttr
 //===--------------------------------------------------------------------===//
@@ -301,6 +308,20 @@ static SQLRETURN SetConnectAttrInternal(SQLHDBC connection_handle, SQLINTEGER at
 	case SQL_ATTR_PACKET_SIZE:
 	case VENDOR_MSJET:
 		return SQL_SUCCESS;
+	case SQL_ATTR_ANSI_APP: {
+		// Set by the Driver Manager when the application connects, to tell whether it uses the ANSI API: the
+		// SQL_C_CHAR data of such an application is in the ANSI code page, see the 'ansi_codepage' option
+		if (!connection_handle) {
+			return SQL_INVALID_HANDLE;
+		}
+		auto dbc = static_cast<duckdb::OdbcHandleDbc *>(connection_handle);
+		if (dbc->type != duckdb::OdbcHandleType::DBC) {
+			return SQL_INVALID_HANDLE;
+		}
+		dbc->odbc_diagnostic->Clean();
+		dbc->ansi_app = reinterpret_cast<intptr_t>(value_ptr) != static_cast<intptr_t>(SQL_AA_FALSE);
+		return SQL_SUCCESS;
+	}
 	default:
 		break;
 	}

@@ -24,6 +24,23 @@ DUCKDB_API std::vector<SQLCHAR> utf8_alloc_out_vec(SQLSMALLINT utf16_len);
 DUCKDB_API size_t utf16_write_str(SQLRETURN ret, const std::vector<SQLCHAR> &utf8_vec, SQLWCHAR *utf16_str_out,
                                 SQLLEN buffer_len_chars);
 
+//! The UTF-8 code page: character data in it is exchanged with the application as is
+static const uint32_t CODEPAGE_UTF8 = 65001;
+
+//! The code page of the narrow character data of the process: the ANSI code page on Windows, UTF-8 elsewhere
+DUCKDB_API uint32_t codepage_system();
+
+//! Whether narrow character data can be converted to and from the code page. Besides UTF-8 these are the code pages
+//! of Windows that leave ASCII as is, such as the ANSI ones.
+DUCKDB_API bool codepage_supported(uint32_t codepage);
+
+//! Converts the UTF-8 string to the code page in place, characters that the code page does not have are replaced.
+//! Returns false if the conversion failed.
+DUCKDB_API bool utf8_to_codepage(uint32_t codepage, std::string &str);
+
+//! Converts the string in the code page to UTF-8 in place. Returns false if the conversion failed.
+DUCKDB_API bool codepage_to_utf8(uint32_t codepage, std::string &str);
+
 struct utf16_conv {
 public:
   SQLWCHAR *utf16_str = 0;
