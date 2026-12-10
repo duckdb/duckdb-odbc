@@ -168,8 +168,8 @@ pub(crate) struct DiagRecord {
 }
 
 impl DiagRecord {
-    /// The message text is formatted as `[vendor][component][data source] text`, see "Diagnostic Messages" in the
-    /// ODBC docs.
+    /// The message text is prefixed with `ODBC_DuckDB[->data source][->component]` and a newline, the identifiers of
+    /// "Diagnostic Messages" in the ODBC docs.
     pub(crate) fn new(msg: &str, sqlstate: SqlState, server_name: &str, component: &str) -> Self {
         let mut text = String::from("ODBC_DuckDB");
         if !server_name.is_empty() {

@@ -244,13 +244,13 @@ unsafe fn col_attribute_internal(
                 string_length_ptr,
             )
         };
-        let ret = attribute(hstmt, &record, field, record_count, numeric, string);
+        let ret = column_attribute(hstmt, &record, field, record_count, numeric, string);
         *hstmt.row_desc.imp_mut().get_desc_record(record_idx) = record;
         ret
     }
 }
 
-fn attribute(
+fn column_attribute(
     hstmt: &mut OdbcHandleStmt,
     record: &DescRecord,
     field: SQLSMALLINT,
