@@ -1,13 +1,5 @@
 use duckdb_odbc_tests::*;
 
-fn exec_fetch_check(hstmt: SQLHSTMT, query: &str, expected: &str) {
-    unsafe {
-        exec_sql(hstmt, query);
-        execute_and_check!(format!("SQLFetch ({query})"), hstmt, SQLFetch, hstmt);
-    }
-    data_check(hstmt, 1, expected);
-}
-
 // If this test fails the version of the vendored DuckDB doesn't have an extension build
 #[test]
 fn test_extension() {
@@ -50,17 +42,17 @@ fn test_extension_auto_load_using_excel_extension() {
     // Check that the Excel extension is not yet loaded
     let check_excel_loaded_sql =
         "SELECT LOADED FROM duckdb_extensions() WHERE extension_name = 'excel'";
-    exec_fetch_check(hstmt, check_excel_loaded_sql, "false");
+    check_query_value(hstmt, check_excel_loaded_sql, "false");
 
     // Check whether the Excel extension can be installed and loaded automatically
-    exec_fetch_check(
+    check_query_value(
         hstmt,
         "SELECT excel_text(1_234_567.897, 'h:mm AM/PM')",
         "9:31 PM",
     );
 
     // Check that the Excel extension is loaded now
-    exec_fetch_check(hstmt, check_excel_loaded_sql, "true");
+    check_query_value(hstmt, check_excel_loaded_sql, "true");
 
     close_and_free_statement(hstmt);
 

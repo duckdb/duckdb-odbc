@@ -21,13 +21,6 @@ use duckdb_odbc_tests::*;
 
 use utils::*;
 
-fn utf16_length(buffer: &[SQLWCHAR]) -> usize {
-    buffer
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(buffer.len())
-}
-
 #[test]
 fn test_general_sqlcolattribute_descriptor_information_for_a_column() {
     let (env, dbc) = connect_to_database();
@@ -169,7 +162,7 @@ fn test_general_sqlcolattribute_descriptor_information_for_a_column() {
                 &mut col_name_utf16_len_bytes,
                 null_mut()
             );
-            let utf16_len_calculated = utf16_length(&col_name_utf16);
+            let utf16_len_calculated = nul_terminated_len(&col_name_utf16);
             assert_eq!(
                 col_name_utf16_len_bytes as usize,
                 utf16_len_calculated * size_of::<SQLWCHAR>()
@@ -276,7 +269,7 @@ fn test_sqlcolattribute_with_unicode_column_name() {
             &mut col_name_utf16_len_bytes,
             null_mut()
         );
-        let utf16_len_calculated = utf16_length(&col_name_utf16);
+        let utf16_len_calculated = nul_terminated_len(&col_name_utf16);
         assert_eq!(
             col_name_utf16_len_bytes as usize,
             utf16_len_calculated * size_of::<SQLWCHAR>()
@@ -299,10 +292,7 @@ fn test_sqlcolattribute_with_unicode_column_name() {
             &mut col_name_utf8_len_bytes,
             null_mut()
         );
-        let utf8_len_calculated = col_name_utf8
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(col_name_utf8.len());
+        let utf8_len_calculated = nul_terminated_len(&col_name_utf8);
         assert_eq!(col_name_utf8_len_bytes as usize, utf8_len_calculated);
         let col_name_utf8_str = String::from_utf8_lossy(&col_name_utf8[..utf8_len_calculated]);
         assert_eq!(col_name_utf8_str, hello_bg_utf8_str);

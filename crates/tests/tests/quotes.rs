@@ -2,8 +2,8 @@ use duckdb_odbc_tests::*;
 
 /// Binds `param`, executes `query` and checks that the first row is `expected_result`.
 fn bind_param_and_execute(hstmt: SQLHSTMT, query: &str, param: &str, expected_result: &[&str]) {
+    let mut len: SQLLEN = param.len() as SQLLEN;
     let mut param = convert_to_sqlchar(param);
-    let mut len: SQLLEN = convert_to_string(&param).len() as SQLLEN;
 
     unsafe {
         execute_and_check!(

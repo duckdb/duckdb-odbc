@@ -58,12 +58,9 @@ mod library {
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
-    #[cfg(target_os = "macos")]
     const RTLD_NOW: c_int = 0x2;
     #[cfg(target_os = "macos")]
     const RTLD_LOCAL: c_int = 0x4;
-    #[cfg(not(target_os = "macos"))]
-    const RTLD_NOW: c_int = 0x2;
     #[cfg(not(target_os = "macos"))]
     const RTLD_LOCAL: c_int = 0;
 

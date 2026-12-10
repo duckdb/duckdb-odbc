@@ -247,14 +247,9 @@ fn check_worker_threads(dbc: SQLHANDLE, expected_threads_count: usize) {
 
 fn check_user_agent(dbc: SQLHANDLE, query: &str) {
     let hstmt = alloc_statement(dbc);
-    unsafe {
-        exec_sql(hstmt, query);
+    check_query_value(hstmt, query, "true");
 
-        execute_and_check!("SQLFetch (get user_agent)", hstmt, SQLFetch, hstmt);
-        data_check(hstmt, 1, "true");
-
-        free_statement(hstmt);
-    }
+    free_statement(hstmt);
 }
 
 #[test]

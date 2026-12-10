@@ -36,20 +36,7 @@ fn set_up() -> Fixture {
 
 // The step shared by every test, after the connection attribute checks and before the descriptor checks.
 fn get_ird(fixture: &Fixture) -> SQLHDESC {
-    let mut hird: SQLHDESC = null_mut();
-    unsafe {
-        execute_and_check!(
-            "SQLGetStmtAttr",
-            fixture.hstmt,
-            SQLGetStmtAttr,
-            fixture.hstmt,
-            SQL_ATTR_IMP_ROW_DESC,
-            (&raw mut hird).cast(),
-            0,
-            null_mut()
-        );
-    }
-    hird
+    get_desc_handle(fixture.hstmt, SQL_ATTR_IMP_ROW_DESC)
 }
 
 fn tear_down(fixture: Fixture) {

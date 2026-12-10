@@ -78,15 +78,12 @@ fn unset_numeric() -> SQL_NUMERIC_STRUCT {
 
 /// `SELECT '<num_str>'::numeric(<precision>,<scale>)` fetched as `SQL_C_NUMERIC`; `expected_result` is the hex of
 /// the leading bytes of `val`.
-#[allow(clippy::too_many_arguments)]
 fn test_numeric_result(
     hstmt: SQLHSTMT,
     num_str: &str,
     expected_result: &str,
-    expected_precision: u8,
-    expected_scale: u8,
-    precision: u32,
-    scale: u32,
+    precision: u8,
+    scale: u8,
     expected_sign: u8,
 ) {
     let mut numeric = unset_numeric();
@@ -108,8 +105,8 @@ fn test_numeric_result(
             null_mut()
         );
     }
-    assert_eq!(numeric.precision, expected_precision, "{query}");
-    assert_eq!(numeric.scale, expected_scale as SQLSCHAR, "{query}");
+    assert_eq!(numeric.precision, precision, "{query}");
+    assert_eq!(numeric.scale, scale as SQLSCHAR, "{query}");
     assert_eq!(numeric.sign, expected_sign, "{query}");
     assert_eq!(
         convert_hex_to_string(&numeric.val, expected_result.len()),
@@ -167,13 +164,11 @@ fn test_numeric_limits_and_conversion() {
     );
 
     // Test setting numeric struct within the application
-    test_numeric_result(hstmt, "25.212", "7C62000000000000", 18, 3, 18, 3, 1);
+    test_numeric_result(hstmt, "25.212", "7C62000000000000", 18, 3, 1);
     test_numeric_result(
         hstmt,
         "24197857161011715162171839636988778104",
         "7856341278563412",
-        38,
-        0,
         38,
         0,
         1,
@@ -184,23 +179,19 @@ fn test_numeric_limits_and_conversion() {
         "4EF338DE509049C4",
         38,
         0,
-        38,
-        0,
         1,
     );
-    test_numeric_result(hstmt, "-0", "0000000000000000", 18, 3, 18, 3, 1);
-    test_numeric_result(hstmt, "0", "0000000000000000", 18, 3, 18, 3, 1);
-    test_numeric_result(hstmt, "-1", "0100000000000000", 1, 0, 1, 0, 0);
-    test_numeric_result(hstmt, "1", "0100000000000000", 1, 0, 1, 0, 1);
-    test_numeric_result(hstmt, "7.70", "0203000000000000", 3, 2, 3, 2, 1);
-    test_numeric_result(hstmt, "-7.70", "0203000000000000", 3, 2, 3, 2, 0);
-    test_numeric_result(hstmt, "999999999999", "187CC6A47E8D0300", 18, 3, 18, 3, 1);
+    test_numeric_result(hstmt, "-0", "0000000000000000", 18, 3, 1);
+    test_numeric_result(hstmt, "0", "0000000000000000", 18, 3, 1);
+    test_numeric_result(hstmt, "-1", "0100000000000000", 1, 0, 0);
+    test_numeric_result(hstmt, "1", "0100000000000000", 1, 0, 1);
+    test_numeric_result(hstmt, "7.70", "0203000000000000", 3, 2, 1);
+    test_numeric_result(hstmt, "-7.70", "0203000000000000", 3, 2, 0);
+    test_numeric_result(hstmt, "999999999999", "187CC6A47E8D0300", 18, 3, 1);
     test_numeric_result(
         hstmt,
         "-1234567890123456789.12345",
         "59DB966CA0101F9B241A000000000000",
-        24,
-        5,
         24,
         5,
         0,
@@ -221,24 +212,22 @@ fn test_sql_c_numeric_result_with_zero_fractional_part() {
     let hstmt = alloc_statement(dbc);
 
     // val must hold the unscaled value at the column scale, trailing zeros must not be stripped
-    test_numeric_result(hstmt, "60.00", "7017000000000000", 18, 2, 18, 2, 1);
-    test_numeric_result(hstmt, "-60.00", "7017000000000000", 18, 2, 18, 2, 0);
-    test_numeric_result(hstmt, "1.00", "6400000000000000", 18, 2, 18, 2, 1);
-    test_numeric_result(hstmt, "100.00", "1027000000000000", 18, 2, 18, 2, 1);
-    test_numeric_result(hstmt, "0.60", "3C00000000000000", 18, 2, 18, 2, 1);
-    test_numeric_result(hstmt, "60.10", "7A17000000000000", 18, 2, 18, 2, 1);
-    test_numeric_result(hstmt, "12.34", "D204000000000000", 18, 2, 18, 2, 1);
-    test_numeric_result(hstmt, "30.0", "2C01000000000000", 18, 1, 18, 1, 1);
-    test_numeric_result(hstmt, "30", "3075000000000000", 18, 3, 18, 3, 1);
+    test_numeric_result(hstmt, "60.00", "7017000000000000", 18, 2, 1);
+    test_numeric_result(hstmt, "-60.00", "7017000000000000", 18, 2, 0);
+    test_numeric_result(hstmt, "1.00", "6400000000000000", 18, 2, 1);
+    test_numeric_result(hstmt, "100.00", "1027000000000000", 18, 2, 1);
+    test_numeric_result(hstmt, "0.60", "3C00000000000000", 18, 2, 1);
+    test_numeric_result(hstmt, "60.10", "7A17000000000000", 18, 2, 1);
+    test_numeric_result(hstmt, "12.34", "D204000000000000", 18, 2, 1);
+    test_numeric_result(hstmt, "30.0", "2C01000000000000", 18, 1, 1);
+    test_numeric_result(hstmt, "30", "3075000000000000", 18, 3, 1);
     // DECIMAL backed by int16, int32 and hugeint
-    test_numeric_result(hstmt, "60.00", "7017000000000000", 4, 2, 4, 2, 1);
-    test_numeric_result(hstmt, "60.00", "7017000000000000", 9, 2, 9, 2, 1);
+    test_numeric_result(hstmt, "60.00", "7017000000000000", 4, 2, 1);
+    test_numeric_result(hstmt, "60.00", "7017000000000000", 9, 2, 1);
     test_numeric_result(
         hstmt,
         "100000000000000000000000.00",
         "0000004A48011416954508",
-        38,
-        2,
         38,
         2,
         1,
@@ -247,8 +236,6 @@ fn test_sql_c_numeric_result_with_zero_fractional_part() {
         hstmt,
         "-100000000000000000000000.00",
         "0000004A48011416954508",
-        38,
-        2,
         38,
         2,
         0,

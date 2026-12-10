@@ -25,40 +25,6 @@ fn diagnostic(handle: SQLHANDLE, handle_type: SQLSMALLINT) -> (String, String) {
     (state, message)
 }
 
-#[track_caller]
-fn get_desc_handle(hstmt: SQLHSTMT, attribute: SQLINTEGER) -> SQLHDESC {
-    let mut desc: SQLHDESC = null_mut();
-    unsafe {
-        execute_and_check!(
-            "SQLGetStmtAttr",
-            hstmt,
-            SQLGetStmtAttr,
-            hstmt,
-            attribute,
-            (&raw mut desc).cast(),
-            0,
-            null_mut()
-        );
-    }
-    desc
-}
-
-#[track_caller]
-fn alloc_desc(dbc: SQLHANDLE) -> SQLHDESC {
-    let mut desc: SQLHDESC = null_mut();
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (DESC)",
-            dbc,
-            SQLAllocHandle,
-            SQL_HANDLE_DESC,
-            dbc,
-            &mut desc
-        );
-    }
-    desc
-}
-
 // A handle that another thread of the test uses.
 struct SharedHandle(SQLHANDLE);
 
@@ -106,11 +72,7 @@ fn sqlcancel_interrupts_a_query_running_on_another_thread() {
     assert!(message.contains("Interrupted"), "{message}");
 
     // the statement and the connection are usable afterwards
-    exec_sql(hstmt, "SELECT 42");
-    unsafe {
-        execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
-    }
-    data_check(hstmt, 1, "42");
+    check_query_value(hstmt, "SELECT 42", "42");
 
     free_statement(hstmt);
     disconnect_from_database(env, dbc);
@@ -290,11 +252,7 @@ fn connections_through_a_symbolic_link_share_the_database() {
     for path in ["link/x.db", "link/../real/x.db"] {
         let (env2, dbc2) = driver_connect_to_database(&format!("Database={}/{path}", tmpdir.path));
         let hstmt2 = alloc_statement(dbc2);
-        exec_sql(hstmt2, "SELECT i FROM t");
-        unsafe {
-            execute_and_check!("SQLFetch", hstmt2, SQLFetch, hstmt2);
-        }
-        data_check(hstmt2, 1, "42");
+        check_query_value(hstmt2, "SELECT i FROM t", "42");
         free_statement(hstmt2);
         disconnect_from_database(env2, dbc2);
     }
@@ -341,11 +299,11 @@ fn a_database_file_spills_next_to_itself() {
     let tmpdir = TempDirectory::new();
     let (env, dbc) = driver_connect_to_database(&format!("Database={}/spill.db", tmpdir.path));
     let hstmt = alloc_statement(dbc);
-    exec_sql(hstmt, "SELECT current_setting('temp_directory')");
-    unsafe {
-        execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
-    }
-    data_check(hstmt, 1, &format!("{}/spill.db.tmp", tmpdir.path));
+    check_query_value(
+        hstmt,
+        "SELECT current_setting('temp_directory')",
+        &format!("{}/spill.db.tmp", tmpdir.path),
+    );
     free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
@@ -423,11 +381,11 @@ fn sqlexecute_reads_an_array_of_wide_string_parameters() {
     // SQL_NTS became the length in bytes
     assert_eq!(indicators, [2, 4, 6]);
 
-    exec_sql(hstmt, "SELECT string_agg(s, ',' ORDER BY id) FROM w");
-    unsafe {
-        execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
-    }
-    data_check(hstmt, 1, "a,bb,ccc");
+    check_query_value(
+        hstmt,
+        "SELECT string_agg(s, ',' ORDER BY id) FROM w",
+        "a,bb,ccc",
+    );
 
     free_statement(hstmt);
     disconnect_from_database(env, dbc);
@@ -669,14 +627,11 @@ fn sqlexecute_reads_parameter_arrays_at_buffer_length_strides() {
     }
     assert_eq!(string_indicators, [1, 2, 3]);
 
-    exec_sql(
+    check_query_value(
         hstmt,
         "SELECT string_agg(s || ':' || hex(b), ',' ORDER BY id) FROM p",
+        "a:01,bb:0203,ccc:040506",
     );
-    unsafe {
-        execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
-    }
-    data_check(hstmt, 1, "a:01,bb:0203,ccc:040506");
 
     free_statement(hstmt);
     disconnect_from_database(env, dbc);

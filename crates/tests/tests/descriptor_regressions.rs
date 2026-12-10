@@ -27,24 +27,6 @@ fn tear_down(fixture: Fixture) {
     disconnect_from_database(fixture.env, fixture.dbc);
 }
 
-#[track_caller]
-fn get_desc_handle(hstmt: SQLHSTMT, attribute: SQLINTEGER) -> SQLHDESC {
-    let mut desc: SQLHDESC = null_mut();
-    unsafe {
-        execute_and_check!(
-            "SQLGetStmtAttr",
-            hstmt,
-            SQLGetStmtAttr,
-            hstmt,
-            attribute,
-            (&raw mut desc).cast(),
-            0,
-            null_mut()
-        );
-    }
-    desc
-}
-
 // An integer field: the value is passed in the pointer argument itself.
 #[track_caller]
 fn set_desc_field_value(
@@ -358,17 +340,9 @@ fn sqlcopydesc_copies_between_descriptors_of_a_connection() {
 #[test]
 fn sqlcopydesc_keeps_the_allocation_type_of_the_target() {
     let f = set_up();
-    let mut explicit_desc: SQLHDESC = null_mut();
     let hstmt2 = alloc_statement(f.dbc);
+    let explicit_desc = alloc_desc(f.dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (DESC)",
-            f.dbc,
-            SQLAllocHandle,
-            SQL_HANDLE_DESC,
-            f.dbc,
-            &mut explicit_desc
-        );
         execute_and_check!(
             "SQLSetStmtAttr (SQL_ATTR_APP_ROW_DESC)",
             f.hstmt,

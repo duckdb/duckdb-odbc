@@ -10,13 +10,6 @@ const HELLO_BG_UTF16: [SQLWCHAR; 9] = [
     0x0417, 0x0434, 0x0440, 0x0430, 0x0432, 0x0435, 0x0439, 0x0442, 0x0435,
 ];
 
-fn utf16_length(buffer: &[SQLWCHAR]) -> usize {
-    buffer
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(buffer.len())
-}
-
 #[test]
 fn test_sqlbindparameter_with_wvarchar_type() {
     let (env, dbc) = connect_to_database();
@@ -64,7 +57,7 @@ fn test_sqlbindparameter_with_wvarchar_type() {
             null_mut()
         );
     }
-    assert_eq!(utf16_length(&buf_utf16), HELLO_BG_UTF16.len());
+    assert_eq!(nul_terminated_len(&buf_utf16), HELLO_BG_UTF16.len());
     assert_eq!(buf_utf16[..HELLO_BG_UTF16.len()], HELLO_BG_UTF16);
 
     // Fetch and check UTF-8
@@ -84,10 +77,7 @@ fn test_sqlbindparameter_with_wvarchar_type() {
             null_mut()
         );
     }
-    let utf8_len = buf_utf8
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(buf_utf8.len());
+    let utf8_len = nul_terminated_len(&buf_utf8);
     assert_eq!(utf8_len, HELLO_BG_UTF8.len());
     assert_eq!(buf_utf8[..HELLO_BG_UTF8.len()], HELLO_BG_UTF8);
 
@@ -99,10 +89,6 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     use super::*;
 
     // ASCII -> UTF-16, for building SQL_C_WCHAR parameter buffers in tests.
-    fn widen(s: &str) -> Vec<SQLWCHAR> {
-        s.bytes().map(SQLWCHAR::from).collect()
-    }
-
     fn fetch_count(hstmt: SQLHSTMT) -> SQLBIGINT {
         let mut count: SQLBIGINT = -1;
         unsafe {
@@ -187,7 +173,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     fn sql_c_wchar_buffer_bound_as_sql_varchar() {
         let fixture = setup();
         let hstmt = fixture.hstmt;
-        let mut buf = widen("North");
+        let mut buf = convert_to_sqlwchar("North");
         let mut ind = (buf.len() * size_of::<SQLWCHAR>()) as SQLLEN;
         prepare_bind_execute(
             hstmt,
@@ -208,7 +194,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     fn sql_c_wchar_buffer_bound_as_sql_decimal() {
         let fixture = setup();
         let hstmt = fixture.hstmt;
-        let mut buf = widen("42.00");
+        let mut buf = convert_to_sqlwchar("42.00");
         let mut ind = (buf.len() * size_of::<SQLWCHAR>()) as SQLLEN;
         prepare_bind_execute(
             hstmt,
@@ -250,7 +236,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     fn sql_c_wchar_buffer_bound_as_sql_type_date() {
         let fixture = setup();
         let hstmt = fixture.hstmt;
-        let mut buf = widen("2024-01-01");
+        let mut buf = convert_to_sqlwchar("2024-01-01");
         let mut ind = (buf.len() * size_of::<SQLWCHAR>()) as SQLLEN;
         prepare_bind_execute(
             hstmt,
@@ -270,7 +256,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     fn sql_c_wchar_buffer_bound_as_sql_type_timestamp() {
         let fixture = setup();
         let hstmt = fixture.hstmt;
-        let mut buf = widen("2024-01-01 12:34:56");
+        let mut buf = convert_to_sqlwchar("2024-01-01 12:34:56");
         let mut ind = (buf.len() * size_of::<SQLWCHAR>()) as SQLLEN;
         prepare_bind_execute(
             hstmt,
@@ -290,7 +276,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     fn sql_c_wchar_buffer_bound_as_sql_type_time() {
         let fixture = setup();
         let hstmt = fixture.hstmt;
-        let mut buf = widen("12:34:56");
+        let mut buf = convert_to_sqlwchar("12:34:56");
         let mut ind = (buf.len() * size_of::<SQLWCHAR>()) as SQLLEN;
         prepare_bind_execute(
             hstmt,
@@ -311,7 +297,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     fn sql_c_wchar_buffer_bound_as_sql_bit_boolean() {
         let fixture = setup();
         let hstmt = fixture.hstmt;
-        let mut buf = widen("true");
+        let mut buf = convert_to_sqlwchar("true");
         let mut ind = (buf.len() * size_of::<SQLWCHAR>()) as SQLLEN;
         prepare_bind_execute(
             hstmt,
@@ -332,7 +318,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     fn sql_c_wchar_buffer_bound_as_sql_numeric_hugeint() {
         let fixture = setup();
         let hstmt = fixture.hstmt;
-        let mut buf = widen("123456789012345678901234567890");
+        let mut buf = convert_to_sqlwchar("123456789012345678901234567890");
         let mut ind = (buf.len() * size_of::<SQLWCHAR>()) as SQLLEN;
         prepare_bind_execute(
             hstmt,

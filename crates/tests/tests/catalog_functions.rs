@@ -19,11 +19,36 @@ fn check_catalog_fetch(ret: SQLRETURN, hstmt: SQLHSTMT) {
     }
 }
 
+// A column name and SQL type, as expected from a result set.
+struct MetadataData {
+    col_name: String,
+    col_type: SQLSMALLINT,
+}
+
 fn metadata(col_name: &str, col_type: SQLSMALLINT) -> MetadataData {
     MetadataData {
         col_name: col_name.to_string(),
         col_type,
     }
+}
+
+#[track_caller]
+fn check_result_column(
+    hstmt: SQLHSTMT,
+    col_num: SQLUSMALLINT,
+    entry: &MetadataData,
+    types_map: &BTreeMap<SQLSMALLINT, SQLULEN>,
+) {
+    metadata_check(
+        hstmt,
+        col_num,
+        &entry.col_name,
+        entry.col_name.len() as SQLSMALLINT,
+        entry.col_type,
+        types_map[&entry.col_type],
+        0,
+        SQL_NULLABLE_UNKNOWN,
+    );
 }
 
 fn test_get_type_info(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>) {
@@ -71,16 +96,7 @@ fn test_get_type_info(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN
 
     for (i, (entry, expected_value)) in expected_data.iter().enumerate().take(col_count as usize) {
         let col_num = (i + 1) as SQLUSMALLINT;
-        metadata_check(
-            hstmt,
-            col_num,
-            &entry.col_name,
-            entry.col_name.len() as SQLSMALLINT,
-            entry.col_type,
-            types_map[&entry.col_type],
-            0,
-            SQL_NULLABLE_UNKNOWN,
-        );
+        check_result_column(hstmt, col_num, entry, types_map);
         data_check(hstmt, col_num, expected_value);
     }
 
@@ -201,16 +217,7 @@ fn test_sql_tables(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>) 
         .enumerate()
         .take(col_count as usize)
     {
-        metadata_check(
-            hstmt,
-            (i + 1) as SQLUSMALLINT,
-            &entry.col_name,
-            entry.col_name.len() as SQLSMALLINT,
-            entry.col_type,
-            types_map[&entry.col_type],
-            0,
-            SQL_NULLABLE_UNKNOWN,
-        );
+        check_result_column(hstmt, (i + 1) as SQLUSMALLINT, entry, types_map);
     }
 
     let mut fetch_count = 0;
@@ -575,16 +582,7 @@ fn test_sql_columns(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>)
         .enumerate()
         .take(col_count as usize)
     {
-        metadata_check(
-            hstmt,
-            (i + 1) as SQLUSMALLINT,
-            &entry.col_name,
-            entry.col_name.len() as SQLSMALLINT,
-            entry.col_type,
-            types_map[&entry.col_type],
-            0,
-            SQL_NULLABLE_UNKNOWN,
-        );
+        check_result_column(hstmt, (i + 1) as SQLUSMALLINT, entry, types_map);
     }
 
     let expected_data = [
@@ -752,15 +750,7 @@ fn check_columns_data_types(
 ) {
     for &sql_type in sql_types {
         let ret = unsafe { SQLFetch(hstmt) };
-        if ret == SQL_SUCCESS_WITH_INFO {
-            let mut state = String::new();
-            let mut message = String::new();
-            access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
-            assert_eq!(state, "07006");
-            assert!(message.contains("Invalid Input Error"), "{message}");
-        } else {
-            odbc_check(ret, "SQLFetch", null_mut());
-        }
+        check_catalog_fetch(ret, hstmt);
 
         unsafe {
             assert_eq!(data_type.read(), sql_type as SQLINTEGER);

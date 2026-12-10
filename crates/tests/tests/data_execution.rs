@@ -15,7 +15,7 @@ fn data_at_execution(hstmt: SQLHSTMT) {
         );
 
         let mut param_1 = convert_to_sqlchar("bar");
-        let param_1_bytes = convert_to_string(&param_1).len() as SQLLEN;
+        let param_1_bytes = "bar".len() as SQLLEN;
         let mut param_1_len: SQLLEN = SQL_DATA_AT_EXEC;
         execute_and_check!(
             "SQLBindParameter",

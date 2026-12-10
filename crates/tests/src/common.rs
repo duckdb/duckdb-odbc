@@ -19,13 +19,6 @@ use crate::driver::*;
 use crate::serial::{SerialGuard, serial};
 use crate::temp_directory::process_scratch_dir;
 
-/// A column name and SQL type, as expected from a result set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MetadataData {
-    pub col_name: String,
-    pub col_type: SQLSMALLINT,
-}
-
 /// Asserts that `ret` is `SQL_SUCCESS` or `SQL_SUCCESS_WITH_INFO`, printing `msg` and the return code otherwise.
 /// On `SQL_ERROR` with a non-null `hstmt`, also prints the statement's diagnostics.
 #[track_caller]
@@ -484,6 +477,16 @@ pub fn exec_sql_wide(hstmt: SQLHSTMT, query: &str) {
     }
 }
 
+/// Runs `query`, fetches its first row and asserts that its first column is `expected` (see [`data_check`]).
+#[track_caller]
+pub fn check_query_value(hstmt: SQLHSTMT, query: &str, expected: &str) {
+    exec_sql(hstmt, query);
+    unsafe {
+        execute_and_check!(format!("SQLFetch ({query})"), hstmt, SQLFetch, hstmt);
+    }
+    data_check(hstmt, 1, expected);
+}
+
 /// Prepares `query` with `SQLPrepare` and checks it succeeds.
 #[track_caller]
 pub fn prepare(hstmt: SQLHSTMT, query: &str) {
@@ -549,6 +552,42 @@ pub fn free_statement(hstmt: SQLHSTMT) {
 pub fn close_and_free_statement(hstmt: SQLHSTMT) {
     close_cursor(hstmt);
     free_statement(hstmt);
+}
+
+/// Allocates a descriptor on `dbc` and checks it succeeds.
+#[track_caller]
+pub fn alloc_desc(dbc: SQLHDBC) -> SQLHDESC {
+    let mut desc: SQLHDESC = null_mut();
+    unsafe {
+        execute_and_check!(
+            "SQLAllocHandle (DESC)",
+            dbc,
+            SQLAllocHandle,
+            SQL_HANDLE_DESC,
+            dbc,
+            &mut desc
+        );
+    }
+    desc
+}
+
+/// The descriptor handle of the statement attribute `attribute` (e.g. `SQL_ATTR_APP_ROW_DESC`).
+#[track_caller]
+pub fn get_desc_handle(hstmt: SQLHSTMT, attribute: SQLINTEGER) -> SQLHDESC {
+    let mut desc: SQLHDESC = null_mut();
+    unsafe {
+        execute_and_check!(
+            "SQLGetStmtAttr",
+            hstmt,
+            SQLGetStmtAttr,
+            hstmt,
+            attribute,
+            (&raw mut desc).cast(),
+            0,
+            null_mut()
+        );
+    }
+    desc
 }
 
 /// Creates the tables `test_table_1`, `bool_table`, `bytea_table`, `decimal_table`, `interval_table`,
@@ -680,13 +719,17 @@ pub fn convert_to_sqlwchar_nts(s: &str) -> Vec<SQLWCHAR> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// The string in `buffer` up to its first NUL (or its end); invalid UTF-8/UTF-16 becomes U+FFFD.
-pub fn convert_to_string<C: OdbcChar>(buffer: &[C]) -> String {
-    let end = buffer
+/// The number of units in `buffer` before its first NUL (or all of them).
+pub fn nul_terminated_len<C: OdbcChar>(buffer: &[C]) -> usize {
+    buffer
         .iter()
         .position(|unit| *unit == C::default())
-        .unwrap_or(buffer.len());
-    C::decode(&buffer[..end])
+        .unwrap_or(buffer.len())
+}
+
+/// The string in `buffer` up to its first NUL (or its end); invalid UTF-8/UTF-16 becomes U+FFFD.
+pub fn convert_to_string<C: OdbcChar>(buffer: &[C]) -> String {
+    C::decode(&buffer[..nul_terminated_len(buffer)])
 }
 
 /// A value that ODBC passes in place of a `SQLPOINTER` (attribute values) or a C string.

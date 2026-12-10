@@ -175,13 +175,11 @@ fn test_parameter_array_with_fixed_length_types() {
             convert_to_sqlpointer(1 as SQLULEN),
             0
         );
-        exec_sql(
+        check_query_value(
             hstmt,
             "SELECT i, b, d, dt, ts, s FROM param_array_fixed ORDER BY rowid",
+            "10",
         );
-
-        execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
-        data_check(hstmt, 1, "10");
         data_check(hstmt, 2, "10000000000");
         data_check(hstmt, 3, "1.5");
         data_check(hstmt, 4, "2024-01-01");
@@ -341,9 +339,11 @@ fn test_parameter_array_with_a_value_that_does_not_convert() {
             null_mut(),
             0
         );
-        exec_sql(hstmt, "SELECT i, dt FROM param_array_invalid ORDER BY i");
-        execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
-        data_check(hstmt, 1, "1");
+        check_query_value(
+            hstmt,
+            "SELECT i, dt FROM param_array_invalid ORDER BY i",
+            "1",
+        );
         data_check(hstmt, 2, "2024-01-01");
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         data_check(hstmt, 1, "3");

@@ -702,8 +702,7 @@ fn test_binding_parameters_to_wide_decimal() {
     );
     let ty = wide(300, 150);
     let value = full_width_value(&ty, true);
-    let mut wide_value: Vec<SQLWCHAR> = value.bytes().map(SQLWCHAR::from).collect();
-    wide_value.push(0);
+    let mut wide_value = convert_to_sqlwchar_nts(&value);
     let mut wide_len: SQLLEN = SQL_NTS as SQLLEN;
     unsafe {
         prepare(hstmt, "INSERT INTO wide_decimal_params VALUES (1, ?)");
