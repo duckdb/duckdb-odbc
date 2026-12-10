@@ -77,6 +77,7 @@ unsafe fn describe_col_internal(
         if column_number < 1 || column_number > hstmt.row_desc.imp().records.len() {
             return SQL_ERROR;
         }
+
         let desc_record = hstmt.row_desc.imp_mut().get_desc_record(column_number - 1);
         let name = desc_record.sql_desc_name.clone();
         let col_type = desc_record.logical_type.clone();
@@ -214,6 +215,7 @@ unsafe fn col_attribute_internal(
                 SqlState::ST_07005,
             );
         }
+
         let record_count = hstmt.row_desc.imp().records.len();
         // SQL_DESC_TYPE and SQL_DESC_OCTET_LENGTH should return values for column 0
         if column_number < 1 || usize::from(column_number) > record_count {
@@ -224,6 +226,7 @@ unsafe fn col_attribute_internal(
                 SqlState::ST_07009,
             );
         }
+
         let record_idx = usize::from(column_number) - 1;
         // taken out of the IRD while the statement's diagnostics change, put back below
         let record = std::mem::take(hstmt.row_desc.imp_mut().get_desc_record(record_idx));
@@ -448,6 +451,7 @@ pub unsafe extern "system" fn SQLNumResultCols(
         if column_count_ptr.is_null() {
             return SQL_ERROR;
         }
+
         let count = if hstmt.returns_rows() {
             hstmt.row_desc.imp().records.len() as SQLSMALLINT
         } else {

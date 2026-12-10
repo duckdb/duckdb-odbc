@@ -19,6 +19,7 @@ pub fn driver_path() -> PathBuf {
     if let Some(path) = non_empty("DUCKDB_ODBC_DRIVER") {
         return PathBuf::from(path);
     }
+
     let target_dir = non_empty("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::common::workspace_dir().join("target"));
@@ -41,6 +42,7 @@ fn functions() -> &'static Functions {
                 path.display()
             );
         }
+
         let library = library::open(&path);
         Functions::load(|name| {
             let symbol = library::symbol(library, name);

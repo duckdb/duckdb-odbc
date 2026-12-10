@@ -83,6 +83,7 @@ fn test_empty_string() {
             let ret = SQLFetch(hstmt);
             assert_eq!(ret, SQL_ERROR);
         }
+
         let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "HY000");
         assert!(message.contains("No statement found"), "{message}");

@@ -488,6 +488,7 @@ impl OdbcPreparedStatement {
         if let Some(prepared) = &self.prepared {
             return Ok(prepared.execute(Parameters::Positional(&refs))?);
         }
+
         let statement = self.statement.as_ref().ok_or("No statement to execute")?;
         Ok(statement.query(conn, Parameters::Positional(&refs))?)
     }
@@ -643,6 +644,7 @@ impl OdbcHandleStmt {
         if self.has_result {
             return self.result_type == ResultType::QueryResult;
         }
+
         let Some(stmt) = &self.stmt else {
             return false;
         };

@@ -34,6 +34,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         if ret != SQL_NEED_DATA {
             return ret;
         }
+
         let ret = execute_before_fetch(hstmt);
         if ret != SQL_SUCCESS {
             return ret;
@@ -110,6 +111,7 @@ pub unsafe extern "system" fn SQLRowCount(
         if row_count_ptr.is_null() {
             return SQL_ERROR;
         }
+
         let row_count = match hstmt.get_statement_type() {
             StatementType::Insert | StatementType::Update | StatementType::Delete => {
                 hstmt.odbc_fetcher.get_row_count()

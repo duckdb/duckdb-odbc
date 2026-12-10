@@ -190,6 +190,7 @@ impl OdbcFetch {
             let next_chunk = self.chunk_begins.partition_point(|&begin| begin <= row);
             self.current_chunk = Some(next_chunk - 1);
         }
+
         let idx = self.current_chunk.expect("set above");
         self.chunk_row = (row - self.chunk_begins[idx]) as i64;
         self.current_row = row as i64;
@@ -253,6 +254,7 @@ pub(crate) fn dummy_fetch(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
     if hstmt.retrieve_data != SQL_RD_OFF {
         return SQL_NEED_DATA;
     }
+
     let array_size = hstmt.row_desc.app().header.sql_desc_array_size;
     let fetcher = &hstmt.odbc_fetcher;
     let mut row_set_size = array_size as SQLLEN;
@@ -262,6 +264,7 @@ pub(crate) fn dummy_fetch(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
     if row_set_size <= 0 {
         return SQL_NO_DATA;
     }
+
     let status_ptr = hstmt.row_desc.imp().header.sql_desc_array_status_ptr;
     if !status_ptr.is_null() {
         // SAFETY: the application keeps SQL_ATTR_ROW_STATUS_PTR valid for the rowset size.
@@ -378,6 +381,7 @@ fn scroll_absolute(
     if ret != SQL_SUCCESS {
         return Err(ret);
     }
+
     let rows_from_end = (-(fetch_offset + 1)) as usize + 1;
     if rows_from_end <= fetcher.fetched_rows {
         return Ok(((fetcher.fetched_rows - rows_from_end) as i64, SQL_SUCCESS));
@@ -480,6 +484,7 @@ fn column_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
         if !bound_col.is_bound() && !bound_col.is_varchar_bound() {
             continue;
         }
+
         let mut target_val_addr = bound_col.ptr;
         let mut target_len_addr = bound_col.strlen_or_ind;
 
@@ -517,11 +522,13 @@ fn row_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
     set_row_status(hstmt, rowset_idx, SQL_ROW_SUCCESS);
     // the application's buffers hold ONE rowset: index them by the row's position in the rowset
     let row_offset = row_size.wrapping_mul(rowset_idx);
+
     for col_idx in 0..hstmt.bound_cols.len() {
         let bound_col = hstmt.bound_cols[col_idx];
         if !bound_col.is_bound() {
             continue;
         }
+
         let target_val_addr = bound_col.ptr.cast::<u8>().wrapping_add(row_offset).cast();
         // a column may be bound without a length/indicator buffer (NOT NULL, fixed width): offsetting a null pointer
         // would hand get_data a non-null garbage address from the second row on

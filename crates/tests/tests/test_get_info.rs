@@ -25,6 +25,7 @@ fn connect_and_get_library_version() -> (SQLHANDLE, SQLHANDLE, String) {
             &mut expected_len
         );
     }
+
     let expected = String::from_utf8_lossy(&expected_buf[..expected_len as usize]).into_owned();
     assert!(!expected.is_empty());
     close_and_free_statement(hstmt);

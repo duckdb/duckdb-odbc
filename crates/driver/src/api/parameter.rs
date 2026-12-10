@@ -25,6 +25,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
         if parameter_number == 0 || parameter_number > stmt.parameter_count {
             return SQL_ERROR;
         }
+
         let param_type_id = stmt
             .parameter_types
             .get(parameter_number - 1)
@@ -58,6 +59,7 @@ pub unsafe extern "system" fn SQLNumParams(
         if parameter_count_ptr.is_null() {
             return SQL_ERROR;
         }
+
         let count = hstmt.stmt.as_ref().map_or(0, |stmt| stmt.parameter_count);
         // SAFETY: checked above.
         unsafe { parameter_count_ptr.write_unaligned(count as SQLSMALLINT) };

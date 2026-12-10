@@ -29,6 +29,7 @@ pub(crate) mod string_util {
         if len2 == 0 {
             return len1;
         }
+
         let width = len2 + 1;
         let mut dist = vec![0usize; (len1 + 1) * width];
         for i in 0..=len1 {

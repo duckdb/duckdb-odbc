@@ -263,6 +263,7 @@ pub(crate) unsafe fn get_functions(
         }
         return SQL_SUCCESS;
     }
+
     let supported = BASE_SUPPORTED_FUNCTIONS.contains(&function_id);
     // SAFETY: the caller guarantees one writable value.
     unsafe { *supported_ptr = if supported { SQL_TRUE } else { SQL_FALSE } as SQLUSMALLINT };

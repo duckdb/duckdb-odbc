@@ -127,6 +127,7 @@ fn validate_next(bytes: &[u8]) -> Result<(u32, usize), Utf8Error> {
     if length == 0 {
         return Err(Utf8Error::InvalidLead);
     }
+
     let mut cp = u32::from(bytes[0]);
     for i in 1..length {
         let Some(&byte) = bytes.get(i) else {
@@ -146,6 +147,7 @@ fn validate_next(bytes: &[u8]) -> Result<(u32, usize), Utf8Error> {
     if cp > 0x10ffff || (0xd800..=0xdfff).contains(&cp) {
         return Err(Utf8Error::InvalidCodePoint);
     }
+
     let overlong = (cp < 0x80 && length != 1)
         || ((0x80..0x800).contains(&cp) && length != 2)
         || ((0x800..0x10000).contains(&cp) && length != 3);
@@ -201,6 +203,7 @@ pub(crate) unsafe fn utf16_length(buf: *const SQLWCHAR) -> usize {
     if buf.is_null() {
         return 0;
     }
+
     let mut len = 0;
     // SAFETY: the caller guarantees a terminated string.
     while unsafe { *buf.add(len) } != 0 {
@@ -233,6 +236,7 @@ pub(crate) unsafe fn utf16_write_str(
     if utf8_vec.is_empty() || buffer_len_chars <= 0 {
         return 0;
     }
+
     let len_utf8 = utf8_vec
         .iter()
         .position(|&b| b == 0)
@@ -244,6 +248,7 @@ pub(crate) unsafe fn utf16_write_str(
         }
         return 0;
     }
+
     let (utf16_vec, _) = utf8_to_utf16_lenient(&utf8_vec[..len_utf8]);
     let len_chars = utf16_vec.len().min((buffer_len_chars - 1) as usize);
     if !utf16_str_out.is_null() {

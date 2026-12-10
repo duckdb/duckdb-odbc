@@ -733,6 +733,7 @@ pub fn get_tester_directory() -> String {
                 source.display()
             );
         }
+
         let copy = format!("{}/storage_version.db", process_scratch_dir());
         std::fs::copy(&source, &copy).expect("copy storage_version.db");
         copy

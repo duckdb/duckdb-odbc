@@ -77,6 +77,7 @@ fn test_sqlbindparameter_with_wvarchar_type() {
             null_mut()
         );
     }
+
     let utf8_len = nul_terminated_len(&buf_utf8);
     assert_eq!(utf8_len, HELLO_BG_UTF8.len());
     assert_eq!(buf_utf8[..HELLO_BG_UTF8.len()], HELLO_BG_UTF8);

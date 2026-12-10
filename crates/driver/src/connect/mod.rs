@@ -49,6 +49,7 @@ pub(crate) fn environment() -> OdbcResult<&'static Environment> {
     if let Some(environment) = ENVIRONMENT.get() {
         return Ok(environment);
     }
+
     let environment = Environment::new()?;
     Ok(ENVIRONMENT.get_or_init(|| environment))
 }
@@ -65,10 +66,12 @@ fn get_duckdb_options() -> OdbcResult<&'static BTreeMap<String, OptionInfo>> {
     if let Some(options) = OPTIONS.get() {
         return Ok(options);
     }
+
     let mut options = BTreeMap::new();
     // an instance with nothing attached, just to describe the options
     let instance = Instance::new(environment()?)?;
     let config = instance.config()?;
+
     for option in config.options() {
         let option = option?;
         let name = option.canonical_name()?;
@@ -105,11 +108,13 @@ fn has_settings(instance: &Instance, options: &[(String, String)]) -> bool {
     if options.is_empty() {
         return true;
     }
+
     let check = || -> OdbcResult<bool> {
         // an instance with nothing attached, to see the settings the options give
         let requested = Instance::new(environment()?)?;
         let requested_config = requested.config()?;
         let config = instance.config()?;
+
         for (name, value) in options {
             requested_config.set_text(name, value, SettingScope::Global)?;
             let (Some((wanted, _)), Some((current, _))) = (
@@ -124,6 +129,7 @@ fn has_settings(instance: &Instance, options: &[(String, String)]) -> bool {
                 }
                 continue;
             }
+
             let wanted =
                 value_to_string(&wanted, |v| cast_to(&requested, v, LogicalTypeID::Varchar))?;
             let current =
@@ -207,6 +213,7 @@ impl<'a> Connect<'a> {
         if self.seen_config_options.contains_key(input) {
             return Some(input.to_owned());
         }
+
         let candidates: Vec<String> = self.duckdb_options.keys().cloned().collect();
         let msg = string_util::candidates_error_message(&candidates, input, "Did you mean: ");
         self.set_diag(
@@ -227,6 +234,7 @@ impl<'a> Connect<'a> {
         if IGNORE_KEYS.contains(&key_candidate.as_str()) {
             return SQL_SUCCESS;
         }
+
         let Some(key) = self.find_matching_key(&key_candidate) else {
             return SQL_SUCCESS_WITH_INFO;
         };
@@ -241,6 +249,7 @@ impl<'a> Connect<'a> {
                 SqlState::ST_01S09,
             );
         }
+
         let val = string_util::trim_string(&row[val_pos + 1..]);
         self.config_map.insert(key.clone(), val);
         self.seen_config_options.insert(key, true);
@@ -251,6 +260,7 @@ impl<'a> Connect<'a> {
         if self.input_str.is_empty() {
             return SQL_SUCCESS;
         }
+
         let input_str = std::mem::take(&mut self.input_str);
         let mut rest = input_str.as_str();
         while let Some(row_pos) = rest.find(ROW_DEL) {
@@ -280,6 +290,7 @@ impl<'a> Connect<'a> {
         if self.dbc.dsn.is_empty() {
             return Ok(());
         }
+
         let dsn_bytes = self.dbc.dsn.as_bytes();
         let dsn_bytes = &dsn_bytes[..dsn_bytes
             .iter()
@@ -367,6 +378,7 @@ impl<'a> Connect<'a> {
         if let Err(ret) = self.read_from_ini_file() {
             return ret;
         }
+
         let database = self.get_option_from_config_map("database", IN_MEMORY_PATH);
         self.dbc.set_database_name(&database);
 
@@ -444,6 +456,7 @@ impl<'a> Connect<'a> {
                 startup.push((name, value.clone()));
             }
         }
+
         let mut disable_external_access = None;
         if !enable_external_access.is_empty() {
             let value = string_util::trim_string(&enable_external_access).to_ascii_lowercase();
@@ -483,6 +496,7 @@ impl SortedOptions {
 
     fn set_instance_settings(&self, instance: &Instance) -> OdbcResult<()> {
         let instance_config = instance.config()?;
+
         for (name, value) in &self.runtime {
             instance_config.set_text(name, value, SettingScope::Global)?;
         }
@@ -548,6 +562,7 @@ fn connect_session(
     autocommit: bool,
 ) -> OdbcResult<Connection> {
     let conn = db.connect()?;
+
     for (name, value) in session_options {
         conn.config()?
             .set_text(name, value, SettingScope::Session)?;

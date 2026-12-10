@@ -76,10 +76,12 @@ unsafe fn get_diag_field_internal(
         if !OdbcDiagnostic::is_diag_record_field(diag_identifier) || rec_number <= 0 {
             return SQL_ERROR;
         }
+
         let rec_idx = SQLINTEGER::from(rec_number - 1);
         if !diagnostic.verify_record_index(rec_idx) {
             return SQL_ERROR;
         }
+
         let rec_idx = rec_idx as usize;
         let diag_record = &diagnostic.diag_records[rec_idx];
 
@@ -338,10 +340,12 @@ unsafe fn get_diag_rec_internal(
             write_message("Buffer length is negative");
             return SQL_SUCCESS;
         }
+
         let diagnostic = &hdl.odbc_diagnostic;
         if rec_number as usize > diagnostic.diag_records.len() {
             return SQL_NO_DATA;
         }
+
         let diag_record = &diagnostic.diag_records[rec_number as usize - 1];
         if !sql_state.is_null() {
             write_string_with_len_in_chars(

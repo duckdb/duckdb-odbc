@@ -532,6 +532,7 @@ fn execute_with_parameter<T>(
                 param_len
             );
         }
+
         let ret = SQLExecute(hstmt);
         if SQL_SUCCEEDED(ret) {
             fetch(hstmt);
@@ -634,6 +635,7 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
             "{info}"
         );
     }
+
     let mut invalid_date = SQL_DATE_STRUCT {
         year: 2023,
         month: 2,

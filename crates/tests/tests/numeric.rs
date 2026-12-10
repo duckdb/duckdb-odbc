@@ -277,6 +277,7 @@ fn test_sql_c_numeric_result_with_zero_fractional_part() {
             if numeric.sign == 0 {
                 unscaled = -unscaled;
             }
+
             let char_str = convert_to_string(&char_val);
             let expected = (char_str.parse::<f64>().expect("decimal") * 100.0).round() as i64;
             assert_eq!(unscaled, expected, "{char_str}");

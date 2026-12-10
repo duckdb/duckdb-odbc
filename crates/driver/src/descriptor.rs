@@ -357,6 +357,7 @@ impl OdbcHandleDesc {
         if rec_number <= 0 {
             return self.set_field_error("Invalid descriptor index.", SqlState::ST_07009);
         }
+
         let rec_idx = (rec_number - 1) as usize;
         self.get_desc_record(rec_idx);
         match self.is_readonly_record_field(field_identifier) {
@@ -380,6 +381,7 @@ impl OdbcHandleDesc {
                 if self.is_id() {
                     return Some(self.return_invalid_field_identifier(false));
                 }
+
                 let size = value_ptr as SQLULEN;
                 if size == 0 {
                     return Some(self.set_field_error(

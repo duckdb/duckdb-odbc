@@ -129,6 +129,7 @@ pub(crate) fn finalize_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
         let error = stmt.error.clone();
         return hstmt.set_diag(SQL_ERROR, "PrepareStmt", &error, SqlState::ST_42000);
     }
+
     let parameter_count = stmt.parameter_count as SQLSMALLINT;
     let warn_unbound_parameters = stmt.warn_unbound_parameters;
     let has_prepared = stmt.prepared.is_some();
@@ -507,6 +508,7 @@ unsafe fn get_variable_value(
             SqlState::ST_HY090,
         );
     }
+
     let buffer_effective_size = buffer_length_bytes.wrapping_sub(char_size);
     let remaining_len = val_buf.len() - last_len;
 
@@ -669,6 +671,7 @@ unsafe fn get_data_internal(
     if target_value_ptr.is_null() && !odbc_utils::is_char_type(target_type) {
         return Ok(SQL_ERROR);
     }
+
     let col_idx = usize::from(col_or_param_num.saturating_sub(1));
     if !hstmt.odbc_fetcher.has_current_row() {
         return Ok(hstmt.set_diag(
@@ -686,6 +689,7 @@ unsafe fn get_data_internal(
             SqlState::ST_07009,
         ));
     }
+
     let mut val = hstmt.odbc_fetcher.get_value(col_idx)?;
     if val.is_null()? {
         if str_len_or_ind_ptr.is_null() {
@@ -695,6 +699,7 @@ unsafe fn get_data_internal(
         unsafe { str_len_or_ind_ptr.write_unaligned(SQL_NULL_DATA) };
         return Ok(SQL_SUCCESS);
     }
+
     let mut val_type_id = val.logical_type()?.id()?;
     if val_type_id == LogicalTypeID::TimestampTz {
         let utc_micros = val.get::<TimestampTzValue>()?.map_or(0, |v| v.0);
@@ -847,6 +852,7 @@ unsafe fn get_numeric(hstmt: &mut OdbcHandleStmt, data: &GetDataTarget) -> OdbcR
     if validate_type(data.val_type_id, LogicalTypeID::Decimal, hstmt) != SQL_SUCCESS {
         return Ok(SQL_ERROR);
     }
+
     let val = &data.val;
     let width = DecimalSignature::from_logical_type(&val.logical_type()?)?.width;
     let mut ret = SQL_SUCCESS;
@@ -1165,6 +1171,7 @@ pub(crate) fn bind_parameter_stmt(
             SqlState::ST_07009,
         );
     }
+
     let param_idx = usize::from(parameter_number - 1);
 
     let ipd_record = hstmt.param_desc.descs.imp_mut().get_desc_record(param_idx);

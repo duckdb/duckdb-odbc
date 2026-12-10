@@ -59,6 +59,7 @@ fn fetch_char(hstmt: SQLHSTMT, col: SQLUSMALLINT) -> String {
     if content_len == SQL_NULL_DATA {
         return "NULL".to_string();
     }
+
     let content = convert_to_string(&content);
     assert_eq!(content_len, content.len() as SQLLEN);
     content

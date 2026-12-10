@@ -49,6 +49,7 @@ unsafe fn write_string_info(
                 Err(_) => SQL_ERROR,
             };
         }
+
         let (written, len) = write_text(s, char_type, info_value_ptr, buffer_length as usize);
         write_if_not_null(string_length, len as SQLSMALLINT);
         if info_value_ptr.is_null() || written >= len {
@@ -94,6 +95,7 @@ unsafe fn read_reserved_keywords(stmt: *mut OdbcHandleStmt) -> Result<String, SQ
     if !SQL_SUCCEEDED(ret) {
         return Err(ret);
     }
+
     let mut keyword = [0 as SQLCHAR; 100];
     let mut reserved_keywords = String::new();
     loop {
@@ -118,6 +120,7 @@ unsafe fn read_reserved_keywords(stmt: *mut OdbcHandleStmt) -> Result<String, SQ
         if !SQL_SUCCEEDED(ret) {
             return Err(ret);
         }
+
         let len = keyword
             .iter()
             .position(|&b| b == 0)

@@ -107,6 +107,7 @@ pub(crate) mod date {
         if !is_valid(year, month, day) {
             return None;
         }
+
         let cycles = if JIFF_YEARS.contains(&year) {
             0
         } else {

@@ -448,6 +448,7 @@ unsafe fn set_desc_rec_internal(
     if rec_number > desc.header.sql_desc_count {
         desc.add_more_records(rec_number);
     }
+
     let is_datetime_or_interval = type_ == SQL_DATETIME || type_ == SQL_INTERVAL;
     // SQLSetDescField takes integer values in the pointer argument itself
     let integer = |value: SQLLEN| value as SQLPOINTER;

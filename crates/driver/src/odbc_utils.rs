@@ -23,6 +23,7 @@ pub(crate) unsafe fn write_string_utf8(s: &[u8], out_buf: *mut SQLCHAR, buf_len:
     if out_buf.is_null() || buf_len == 0 {
         return 0;
     }
+
     let len_bytes = s.len().min(buf_len - 1);
     // SAFETY: len_bytes + 1 <= buf_len bytes fit the buffer.
     unsafe {
@@ -46,6 +47,7 @@ pub(crate) unsafe fn write_string_utf16(
     if out_buf.is_null() {
         return (0, utf16_vec);
     }
+
     let unit = size_of::<SQLWCHAR>();
     let buf_len_even = buf_len_bytes - buf_len_bytes % 2;
     if buf_len_even <= unit {
@@ -55,6 +57,7 @@ pub(crate) unsafe fn write_string_utf16(
         }
         return (0, utf16_vec);
     }
+
     let len_chars = (utf16_vec.len() * unit).min(buf_len_even - unit) / unit;
     // SAFETY: len_chars + 1 units fit buf_len_even bytes.
     unsafe {
@@ -166,6 +169,7 @@ pub(crate) unsafe fn convert_sqlchar_to_bytes(str: *const SQLCHAR, str_len: SQLI
             .to_bytes()
             .to_vec();
     }
+
     let len = usize::try_from(str_len).unwrap_or(0);
     // SAFETY: the caller guarantees len readable bytes.
     unsafe { std::slice::from_raw_parts(str, len) }.to_vec()

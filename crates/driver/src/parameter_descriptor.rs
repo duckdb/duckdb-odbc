@@ -126,6 +126,7 @@ impl ParameterDescriptor {
         if ind_ptr.is_null() {
             return ind_ptr;
         }
+
         let ind_ptr = ind_ptr.wrapping_add(set_idx);
         match self.bind_offset() {
             Some(offset) => ind_ptr.wrapping_offset(offset),
@@ -158,6 +159,7 @@ impl ParameterDescriptor {
         if self.cur_param_idx as SQLSMALLINT >= self.descs.cur_app().header.sql_desc_count {
             return SQL_NO_DATA;
         }
+
         let Some(apd_record) = self.descs.cur_app().records.get(self.cur_param_idx) else {
             return SQL_NO_DATA;
         };
@@ -281,6 +283,7 @@ impl ParameterDescriptor {
                 // filled the current param buffer data, go to the next one
                 self.cur_param_idx += 1;
             }
+
             let target = self.get_sql_desc_data_ptr(&self.descs.cur_app().records[cur_param_idx]);
             if size > 0 {
                 std::ptr::copy_nonoverlapping(
@@ -323,6 +326,7 @@ impl ParameterDescriptor {
                     buffer.as_mut_ptr().cast();
                 self.pool_allocated_ptr.push(buffer);
             }
+
             let base = self.get_sql_desc_data_ptr(&self.descs.cur_app().records[cur_param_idx]);
             let value_ptr = base.cast::<u8>().add(cur_paramset_idx * col_size);
             let (size, _) = Self::put_data_len(data_ptr, str_len_or_ind, col_size);
@@ -375,6 +379,7 @@ pub(crate) fn get_param_values(stmt: &mut OdbcHandleStmt) -> SQLRETURN {
         stmt.param_desc.values.clear();
         return SQL_SUCCESS;
     }
+
     let paramset_idx = stmt.param_desc.paramset_idx;
     let status_ptr = stmt.param_desc.descs.imp().header.sql_desc_array_status_ptr;
     let set_status = |status: SQLUSMALLINT| {
@@ -410,6 +415,7 @@ pub(crate) fn get_param_values(stmt: &mut OdbcHandleStmt) -> SQLRETURN {
             }
         }
     }
+
     let param_count = stmt.param_desc.descs.imp().records.len();
     stmt.param_desc.values.truncate(param_count);
     stmt.param_desc.set_param_index()
@@ -561,6 +567,7 @@ unsafe fn read_string_param(conn: &Connection, src: &ParamSource, wide: bool) ->
                 src.ind_ptr
                     .write_unaligned((len * size_of::<SQLWCHAR>()) as SQLLEN);
             }
+
             let utf16_len = usize::try_from(src.ind()).unwrap_or(0) / size_of::<SQLWCHAR>();
             let utf16: Vec<SQLWCHAR> = (0..utf16_len).map(unit).collect();
             let (utf8, _) = widechar::utf16_to_utf8_lenient(&utf16);

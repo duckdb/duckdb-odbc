@@ -315,6 +315,7 @@ fn sqlexecute_reads_an_array_of_wide_string_parameters() {
             *unit = c;
         }
     }
+
     let mut indicators = [SQL_NTS as SQLLEN; SET_COUNT];
     let mut ids: [SQLINTEGER; SET_COUNT] = [1, 2, 3];
     unsafe {
@@ -546,6 +547,7 @@ fn sqlexecute_reads_parameter_arrays_at_buffer_length_strides() {
     for (i, blob) in [&[1u8][..], &[2, 3], &[4, 5, 6]].iter().enumerate() {
         blobs[i * BLOB_LEN..][..blob.len()].copy_from_slice(blob);
     }
+
     let mut string_indicators = [SQL_NTS as SQLLEN; SET_COUNT];
     let mut blob_indicators: [SQLLEN; SET_COUNT] = [1, 2, 3];
     let mut ids: [SQLINTEGER; SET_COUNT] = [1, 2, 3];

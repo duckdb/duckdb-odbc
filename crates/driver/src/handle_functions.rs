@@ -33,6 +33,7 @@ pub(crate) unsafe fn convert_handle<'a>(
     if handle.is_null() {
         return Err(SQL_INVALID_HANDLE);
     }
+
     let hdl = handle.cast::<OdbcHandle>();
     // SAFETY: the caller guarantees readable memory.
     if unsafe { OdbcHandle::live_type(hdl) }.is_none() {

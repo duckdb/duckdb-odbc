@@ -86,6 +86,7 @@ pub(crate) fn read_sql_file(
         )
         .into());
     }
+
     let file_size = file_io::file_size_bytes(session_init_sql_file)?;
     if file_size > SQL_FILE_MAX_SIZE_BYTES {
         return Err(format!(
@@ -93,6 +94,7 @@ pub(crate) fn read_sql_file(
         )
         .into());
     }
+
     let file_bytes = file_io::file_read_to_string(session_init_sql_file, file_size)?;
 
     if !session_init_sql_file_sha256.is_empty() {
@@ -116,6 +118,7 @@ pub(crate) fn read_sql_file(
         )
         .into());
     }
+
     let db_init_sql = string_util::trim_string(parts[0]);
     let conn_init_sql = parts
         .get(1)
@@ -130,6 +133,7 @@ pub(crate) fn read_sql_file(
 /// Runs the db init SQL on a new database.
 pub(crate) fn run_db_init(instance: &Instance, db_init_sql: &str) -> OdbcResult<()> {
     let conn = instance.connect()?;
+
     for statement in conn.parse(db_init_sql)? {
         conn.execute(statement?, Parameters::None)?;
     }

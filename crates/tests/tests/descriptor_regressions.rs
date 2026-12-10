@@ -353,6 +353,7 @@ fn sqlcopydesc_keeps_the_allocation_type_of_the_target() {
             0
         );
     }
+
     let source = get_desc_handle(hstmt2, SQL_ATTR_APP_ROW_DESC);
     fill_two_records(source);
 
