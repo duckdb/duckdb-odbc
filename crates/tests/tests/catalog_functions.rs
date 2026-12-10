@@ -757,6 +757,62 @@ fn check_columns_data_types(
     }
 }
 
+fn create_table_query(sql_types: &[SQLSMALLINT]) -> String {
+    let mut query = String::from("CREATE TABLE test_table (");
+    for (i, sql_type) in sql_types.iter().enumerate() {
+        query += &format!("c{i} ");
+        query += match *sql_type {
+            SQL_VARCHAR => "VARCHAR",
+            SQL_SMALLINT => "SMALLINT",
+            SQL_INTEGER => "INTEGER",
+            SQL_FLOAT => "FLOAT",
+            SQL_DOUBLE => "DOUBLE",
+            SQL_BIT => "BIT",
+            SQL_TINYINT => "TINYINT",
+            SQL_BIGINT => "BIGINT",
+            SQL_VARBINARY => "BLOB",
+            SQL_TYPE_DATE => "DATE",
+            SQL_TYPE_TIME => "TIME",
+            _ => "",
+        };
+        query += if i == sql_types.len() - 1 { ")" } else { ", " };
+    }
+    query
+}
+
+// DATA_TYPE and SQL_DATA_TYPE of SQLColumns' result into the caller's buffers, which stay bound.
+unsafe fn bind_type_columns(
+    hstmt: SQLHSTMT,
+    data_type: *mut SQLINTEGER,
+    sql_data_type: *mut SQLINTEGER,
+    len_or_ind_ptr: *mut SQLLEN,
+) {
+    unsafe {
+        execute_and_check!(
+            "SQLBindCol",
+            hstmt,
+            SQLBindCol,
+            hstmt,
+            5,
+            SQL_INTEGER,
+            data_type.cast(),
+            size_of::<SQLINTEGER>() as SQLLEN,
+            len_or_ind_ptr
+        );
+        execute_and_check!(
+            "SQLBindCol",
+            hstmt,
+            SQLBindCol,
+            hstmt,
+            14,
+            SQL_INTEGER,
+            sql_data_type.cast(),
+            size_of::<SQLINTEGER>() as SQLLEN,
+            len_or_ind_ptr
+        );
+    }
+}
+
 // SQLColumns DATA_TYPE and SQL_DATA_TYPE should return SQL types and should be the same as the column type in
 // SQLDescribeCol
 #[test]
@@ -778,25 +834,7 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         SQL_TYPE_TIME,
     ];
 
-    let mut query = String::from("CREATE TABLE test_table (");
-    for (i, sql_type) in sql_types.iter().enumerate() {
-        query += &format!("c{i} ");
-        query += match *sql_type {
-            SQL_VARCHAR => "VARCHAR",
-            SQL_SMALLINT => "SMALLINT",
-            SQL_INTEGER => "INTEGER",
-            SQL_FLOAT => "FLOAT",
-            SQL_DOUBLE => "DOUBLE",
-            SQL_BIT => "BIT",
-            SQL_TINYINT => "TINYINT",
-            SQL_BIGINT => "BIGINT",
-            SQL_VARBINARY => "BLOB",
-            SQL_TYPE_DATE => "DATE",
-            SQL_TYPE_TIME => "TIME",
-            _ => "",
-        };
-        query += if i == sql_types.len() - 1 { ")" } else { ", " };
-    }
+    let query = create_table_query(&sql_types);
 
     // The bound columns stay bound until the statement is freed, so the buffers live until then.
     let mut sql_data_type: SQLINTEGER = 0;
@@ -836,27 +874,11 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         );
 
         // Retrieve SQL_DATA_TYPE and DATA_TYPE for each column
-        execute_and_check!(
-            "SQLBindCol",
+        bind_type_columns(
             hstmt,
-            SQLBindCol,
-            hstmt,
-            5,
-            SQL_INTEGER,
-            (&raw mut data_type).cast(),
-            size_of_val(&data_type) as SQLLEN,
-            &mut len_or_ind_ptr
-        );
-        execute_and_check!(
-            "SQLBindCol",
-            hstmt,
-            SQLBindCol,
-            hstmt,
-            14,
-            SQL_INTEGER,
-            (&raw mut sql_data_type).cast(),
-            size_of_val(&sql_data_type) as SQLLEN,
-            &mut len_or_ind_ptr
+            &raw mut data_type,
+            &raw mut sql_data_type,
+            &raw mut len_or_ind_ptr,
         );
 
         // Fetch the results
@@ -884,27 +906,11 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         );
 
         // Retrieve SQL_DATA_TYPE and DATA_TYPE for each column
-        execute_and_check!(
-            "SQLBindCol",
+        bind_type_columns(
             hstmt,
-            SQLBindCol,
-            hstmt,
-            5,
-            SQL_INTEGER,
-            (&raw mut data_type_w).cast(),
-            size_of_val(&data_type_w) as SQLLEN,
-            &mut len_or_ind_ptr_w
-        );
-        execute_and_check!(
-            "SQLBindCol",
-            hstmt,
-            SQLBindCol,
-            hstmt,
-            14,
-            SQL_INTEGER,
-            (&raw mut sql_data_type_w).cast(),
-            size_of_val(&sql_data_type_w) as SQLLEN,
-            &mut len_or_ind_ptr_w
+            &raw mut data_type_w,
+            &raw mut sql_data_type_w,
+            &raw mut len_or_ind_ptr_w,
         );
 
         // Fetch the results

@@ -576,87 +576,50 @@ pub fn get_desc_handle(hstmt: SQLHSTMT, attribute: SQLINTEGER) -> SQLHDESC {
     desc
 }
 
+const TEST_DATABASE_SQL: &[&str] = &[
+    "DROP TABLE IF EXISTS test_table_1;",
+    "CREATE TABLE test_table_1 (id integer PRIMARY KEY, t varchar(20));",
+    "INSERT INTO test_table_1 VALUES (1, 'foo');",
+    "INSERT INTO test_table_1 VALUES (2, 'bar');",
+    "INSERT INTO test_table_1 VALUES (3, 'foobar');",
+    "DROP TABLE IF EXISTS bool_table;",
+    "CREATE TABLE bool_table (id integer, t varchar(5), b boolean);",
+    "INSERT INTO bool_table VALUES (1, 'yeah', true);",
+    "INSERT INTO bool_table VALUES (2, 'yes', true);",
+    "INSERT INTO bool_table VALUES (3, 'true', true);",
+    "INSERT INTO bool_table VALUES (4, 'false', false);",
+    "INSERT INTO bool_table VALUES (5, 'not', false);",
+    "DROP TABLE IF EXISTS bytea_table;",
+    "CREATE TABLE bytea_table (id integer, t blob);",
+    r"INSERT INTO bytea_table VALUES (1, '\x01\x02\x03\x04\x05\x06\x07\x10'::blob);",
+    "INSERT INTO bytea_table VALUES (2, 'bar');",
+    "INSERT INTO bytea_table VALUES (3, 'foobar');",
+    "INSERT INTO bytea_table VALUES (4, 'foo');",
+    "INSERT INTO bytea_table VALUES (5, 'barf');",
+    "DROP TABLE IF EXISTS decimal_table;",
+    "CREATE TABLE decimal_table (col1 DECIMAL(15,2));",
+    "DROP TABLE IF EXISTS interval_table;",
+    "CREATE TABLE interval_table(id integer, iv interval, d varchar(100));",
+    "INSERT INTO interval_table VALUES (1, '1 day', 'one day');",
+    "INSERT INTO interval_table VALUES (2, '10 seconds', 'ten secs');",
+    "INSERT INTO interval_table VALUES (3, '100 years', 'hundred years');",
+    "CREATE VIEW test_view AS SELECT * FROM test_table_1;",
+    "CREATE TABLE lo_test_table (id int4, large_data blob);",
+    "CREATE SCHEMA IF NOT EXISTS ducks;",
+    "DROP TABLE IF EXISTS ducks.test_table_2;",
+    "CREATE TABLE ducks.test_table_2 (id integer PRIMARY KEY, t varchar(20));",
+    "INSERT INTO ducks.test_table_2 VALUES (1, 'quack');",
+    "INSERT INTO ducks.test_table_2 VALUES (2, 'quack quack');",
+    "INSERT INTO ducks.test_table_2 VALUES (3, 'quack quack quack');",
+];
+
 /// Creates the tables `test_table_1`, `bool_table`, `bytea_table`, `decimal_table`, `interval_table`,
 /// `lo_test_table`, `ducks.test_table_2` and the view `test_view`.
 #[track_caller]
 pub fn initialize_database(hstmt: SQLHSTMT) {
-    exec_sql(hstmt, "DROP TABLE IF EXISTS test_table_1;");
-    exec_sql(
-        hstmt,
-        "CREATE TABLE test_table_1 (id integer PRIMARY KEY, t varchar(20));",
-    );
-    exec_sql(hstmt, "INSERT INTO test_table_1 VALUES (1, 'foo');");
-    exec_sql(hstmt, "INSERT INTO test_table_1 VALUES (2, 'bar');");
-    exec_sql(hstmt, "INSERT INTO test_table_1 VALUES (3, 'foobar');");
-
-    exec_sql(hstmt, "DROP TABLE IF EXISTS bool_table;");
-    exec_sql(
-        hstmt,
-        "CREATE TABLE bool_table (id integer, t varchar(5), b boolean);",
-    );
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (1, 'yeah', true);");
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (2, 'yes', true);");
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (3, 'true', true);");
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (4, 'false', false);");
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (5, 'not', false);");
-
-    exec_sql(hstmt, "DROP TABLE IF EXISTS bytea_table;");
-    exec_sql(hstmt, "CREATE TABLE bytea_table (id integer, t blob);");
-    exec_sql(
-        hstmt,
-        r"INSERT INTO bytea_table VALUES (1, '\x01\x02\x03\x04\x05\x06\x07\x10'::blob);",
-    );
-    exec_sql(hstmt, "INSERT INTO bytea_table VALUES (2, 'bar');");
-    exec_sql(hstmt, "INSERT INTO bytea_table VALUES (3, 'foobar');");
-    exec_sql(hstmt, "INSERT INTO bytea_table VALUES (4, 'foo');");
-    exec_sql(hstmt, "INSERT INTO bytea_table VALUES (5, 'barf');");
-
-    exec_sql(hstmt, "DROP TABLE IF EXISTS decimal_table;");
-    exec_sql(hstmt, "CREATE TABLE decimal_table (col1 DECIMAL(15,2));");
-
-    exec_sql(hstmt, "DROP TABLE IF EXISTS interval_table;");
-    exec_sql(
-        hstmt,
-        "CREATE TABLE interval_table(id integer, iv interval, d varchar(100));",
-    );
-    exec_sql(
-        hstmt,
-        "INSERT INTO interval_table VALUES (1, '1 day', 'one day');",
-    );
-    exec_sql(
-        hstmt,
-        "INSERT INTO interval_table VALUES (2, '10 seconds', 'ten secs');",
-    );
-    exec_sql(
-        hstmt,
-        "INSERT INTO interval_table VALUES (3, '100 years', 'hundred years');",
-    );
-
-    exec_sql(
-        hstmt,
-        "CREATE VIEW test_view AS SELECT * FROM test_table_1;",
-    );
-
-    exec_sql(
-        hstmt,
-        "CREATE TABLE lo_test_table (id int4, large_data blob);",
-    );
-
-    exec_sql(hstmt, "CREATE SCHEMA IF NOT EXISTS ducks;");
-    exec_sql(hstmt, "DROP TABLE IF EXISTS ducks.test_table_2;");
-    exec_sql(
-        hstmt,
-        "CREATE TABLE ducks.test_table_2 (id integer PRIMARY KEY, t varchar(20));",
-    );
-    exec_sql(hstmt, "INSERT INTO ducks.test_table_2 VALUES (1, 'quack');");
-    exec_sql(
-        hstmt,
-        "INSERT INTO ducks.test_table_2 VALUES (2, 'quack quack');",
-    );
-    exec_sql(
-        hstmt,
-        "INSERT INTO ducks.test_table_2 VALUES (3, 'quack quack quack');",
-    );
+    for sql in TEST_DATABASE_SQL {
+        exec_sql(hstmt, sql);
+    }
 }
 
 /// The column sizes the driver reports for some SQL types.

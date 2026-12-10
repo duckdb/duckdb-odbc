@@ -65,138 +65,8 @@ fn test_general_sqlcolattribute_descriptor_information_for_a_column() {
         ];
 
         for i in 1..=num_cols as SQLUSMALLINT {
-            let mut buffer = [0 as SQLCHAR; 64];
-
-            execute_and_check!(
-                "SQLColAttribute",
-                hstmt,
-                SQLColAttribute,
-                hstmt,
-                i,
-                SQL_DESC_LABEL as SQLUSMALLINT,
-                buffer.as_mut_ptr().cast(),
-                size_of_val(&buffer) as SQLSMALLINT,
-                null_mut(),
-                null_mut()
-            );
-
-            let mut col_label_size: SQLSMALLINT = -1;
-            execute_and_check!(
-                "SQLColAttribute",
-                hstmt,
-                SQLColAttribute,
-                hstmt,
-                i,
-                SQL_DESC_LABEL as SQLUSMALLINT,
-                null_mut(),
-                0,
-                &mut col_label_size,
-                null_mut()
-            );
-
-            let mut col_name = [0 as SQLCHAR; 64];
-            let mut base_col_name = [0 as SQLCHAR; 64];
-            execute_and_check!(
-                "SQLColAttribute",
-                hstmt,
-                SQLColAttribute,
-                hstmt,
-                i,
-                SQL_DESC_NAME as SQLUSMALLINT,
-                col_name.as_mut_ptr().cast(),
-                size_of_val(&col_name) as SQLSMALLINT,
-                null_mut(),
-                null_mut()
-            );
-            let mut col_name_size: SQLSMALLINT = -1;
-            execute_and_check!(
-                "SQLColAttribute",
-                hstmt,
-                SQLColAttribute,
-                hstmt,
-                i,
-                SQL_DESC_NAME as SQLUSMALLINT,
-                null_mut(),
-                0,
-                &mut col_name_size,
-                null_mut()
-            );
-
-            execute_and_check!(
-                "SQLColAttribute",
-                hstmt,
-                SQLColAttribute,
-                hstmt,
-                i,
-                SQL_DESC_BASE_COLUMN_NAME as SQLUSMALLINT,
-                base_col_name.as_mut_ptr().cast(),
-                size_of_val(&base_col_name) as SQLSMALLINT,
-                null_mut(),
-                null_mut()
-            );
-            let mut base_col_name_size: SQLSMALLINT = -1;
-            execute_and_check!(
-                "SQLColAttribute",
-                hstmt,
-                SQLColAttribute,
-                hstmt,
-                i,
-                SQL_DESC_BASE_COLUMN_NAME as SQLUSMALLINT,
-                null_mut(),
-                0,
-                &mut base_col_name_size,
-                null_mut()
-            );
-
-            let mut col_name_utf16 = vec![0 as SQLWCHAR; 64];
-            let mut col_name_utf16_len_bytes: SQLSMALLINT = 0;
-            execute_and_check!(
-                "SQLColAttributeW",
-                hstmt,
-                SQLColAttributeW,
-                hstmt,
-                i,
-                SQL_DESC_NAME as SQLUSMALLINT,
-                col_name_utf16.as_mut_ptr().cast(),
-                (col_name_utf16.len() * size_of::<SQLWCHAR>()) as SQLSMALLINT,
-                &mut col_name_utf16_len_bytes,
-                null_mut()
-            );
-            let utf16_len_calculated = nul_terminated_len(&col_name_utf16);
-            assert_eq!(
-                col_name_utf16_len_bytes as usize,
-                utf16_len_calculated * size_of::<SQLWCHAR>()
-            );
-            let col_name_utf8 = convert_to_string(&col_name_utf16);
-            assert_eq!(col_name_utf8, convert_to_string(&col_name));
-
-            let (expected_name, expected_size) = expected_names[i as usize - 1];
-            assert_eq!(convert_to_string(&buffer), expected_name);
-            assert_eq!(convert_to_string(&col_name), expected_name);
-            assert_eq!(convert_to_string(&base_col_name), expected_name);
-            assert_eq!(col_label_size, expected_size);
-            assert_eq!(col_name_size, expected_size);
-            assert_eq!(base_col_name_size, expected_size);
-
-            // check_integer always reads column 1, not column i
-            check_integer(hstmt, 0, SQL_DESC_OCTET_LENGTH);
-
-            execute_and_check!(
-                "SQLColAttribute",
-                hstmt,
-                SQLColAttribute,
-                hstmt,
-                i,
-                SQL_DESC_TYPE_NAME as SQLUSMALLINT,
-                buffer.as_mut_ptr().cast(),
-                size_of_val(&buffer) as SQLSMALLINT,
-                null_mut(),
-                null_mut()
-            );
-            assert_eq!(
-                convert_to_string(&buffer),
-                expected_type_names[i as usize - 1]
-            );
+            let idx = i as usize - 1;
+            check_column(hstmt, i, expected_names[idx], expected_type_names[idx]);
         }
 
         // SQLColAttribute should fail if the column number is out of bounds
@@ -238,6 +108,104 @@ fn test_general_sqlcolattribute_descriptor_information_for_a_column() {
     }
 
     disconnect_from_database(env, dbc);
+}
+
+// The label, names and type name of column `i`, and the lengths of the names.
+unsafe fn check_column(
+    hstmt: SQLHSTMT,
+    i: SQLUSMALLINT,
+    (expected_name, expected_size): (&str, SQLSMALLINT),
+    expected_type_name: &str,
+) {
+    unsafe {
+        let (mut buffer, col_label_size) = text_attribute(hstmt, i, SQL_DESC_LABEL);
+        let (col_name, col_name_size) = text_attribute(hstmt, i, SQL_DESC_NAME);
+        let (base_col_name, base_col_name_size) =
+            text_attribute(hstmt, i, SQL_DESC_BASE_COLUMN_NAME);
+
+        let mut col_name_utf16 = vec![0 as SQLWCHAR; 64];
+        let mut col_name_utf16_len_bytes: SQLSMALLINT = 0;
+        execute_and_check!(
+            "SQLColAttributeW",
+            hstmt,
+            SQLColAttributeW,
+            hstmt,
+            i,
+            SQL_DESC_NAME as SQLUSMALLINT,
+            col_name_utf16.as_mut_ptr().cast(),
+            (col_name_utf16.len() * size_of::<SQLWCHAR>()) as SQLSMALLINT,
+            &mut col_name_utf16_len_bytes,
+            null_mut()
+        );
+        let utf16_len_calculated = nul_terminated_len(&col_name_utf16);
+        assert_eq!(
+            col_name_utf16_len_bytes as usize,
+            utf16_len_calculated * size_of::<SQLWCHAR>()
+        );
+        let col_name_utf8 = convert_to_string(&col_name_utf16);
+        assert_eq!(col_name_utf8, convert_to_string(&col_name));
+
+        assert_eq!(convert_to_string(&buffer), expected_name);
+        assert_eq!(convert_to_string(&col_name), expected_name);
+        assert_eq!(convert_to_string(&base_col_name), expected_name);
+        assert_eq!(col_label_size, expected_size);
+        assert_eq!(col_name_size, expected_size);
+        assert_eq!(base_col_name_size, expected_size);
+
+        // check_integer always reads column 1, not column i
+        check_integer(hstmt, 0, SQL_DESC_OCTET_LENGTH);
+
+        execute_and_check!(
+            "SQLColAttribute",
+            hstmt,
+            SQLColAttribute,
+            hstmt,
+            i,
+            SQL_DESC_TYPE_NAME as SQLUSMALLINT,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as SQLSMALLINT,
+            null_mut(),
+            null_mut()
+        );
+        assert_eq!(convert_to_string(&buffer), expected_type_name);
+    }
+}
+
+// The text of a string attribute, then its length from a second call without a buffer.
+unsafe fn text_attribute(
+    hstmt: SQLHSTMT,
+    i: SQLUSMALLINT,
+    field: SQLSMALLINT,
+) -> ([SQLCHAR; 64], SQLSMALLINT) {
+    let mut buffer = [0 as SQLCHAR; 64];
+    let mut size: SQLSMALLINT = -1;
+    unsafe {
+        execute_and_check!(
+            "SQLColAttribute",
+            hstmt,
+            SQLColAttribute,
+            hstmt,
+            i,
+            field as SQLUSMALLINT,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as SQLSMALLINT,
+            null_mut(),
+            null_mut()
+        );
+        execute_and_check!(
+            "SQLColAttribute",
+            hstmt,
+            SQLColAttribute,
+            hstmt,
+            i,
+            field as SQLUSMALLINT,
+            null_mut(),
+            0,
+            &mut size,
+            null_mut()
+        );
+    }
+    (buffer, size)
 }
 
 #[test]

@@ -36,6 +36,23 @@ fn test_empty_stubs_should_return_empty_result() {
 
     // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
+    primary_keys(hstmt);
+    foreign_keys(hstmt);
+    procedure_columns(hstmt);
+    procedures(hstmt);
+    column_privileges(hstmt);
+    table_privileges(hstmt);
+    special_columns(hstmt);
+    statistics(hstmt);
+
+    // Free the statement handle
+    close_and_free_statement(hstmt);
+
+    // Disconnect from the database
+    disconnect_from_database(env, dbc);
+}
+
+fn primary_keys(hstmt: SQLHSTMT) {
     unsafe {
         // SQLPrimaryKeys
         execute_and_check!(
@@ -66,7 +83,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 6);
+    }
+}
 
+fn foreign_keys(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLForeignKeys
         execute_and_check!(
             "SQLForeignKeys",
@@ -108,7 +129,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 14);
+    }
+}
 
+fn procedure_columns(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLProcedureColumns
         execute_and_check!(
             "SQLProcedureColumns",
@@ -142,7 +167,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 19);
+    }
+}
 
+fn procedures(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLProcedures
         execute_and_check!(
             "SQLProcedures",
@@ -172,7 +201,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 8);
+    }
+}
 
+fn column_privileges(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLColumnPrivileges
         execute_and_check!(
             "SQLColumnPrivileges",
@@ -206,7 +239,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 8);
+    }
+}
 
+fn table_privileges(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLTablePrivileges
         execute_and_check!(
             "SQLTablePrivileges",
@@ -236,7 +273,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 7);
+    }
+}
 
+fn special_columns(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLSpecialColumns
         execute_and_check!(
             "SQLSpecialColumns",
@@ -272,7 +313,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NO_NULLS as SQLUSMALLINT
         );
         check_empty(hstmt, 8);
+    }
+}
 
+fn statistics(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLStatistics
         execute_and_check!(
             "SQLStatistics",
@@ -306,13 +351,7 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_ENSURE
         );
         check_empty(hstmt, 13);
-
-        // Free the statement handle
-        close_and_free_statement(hstmt);
     }
-
-    // Disconnect from the database
-    disconnect_from_database(env, dbc);
 }
 
 #[track_caller]

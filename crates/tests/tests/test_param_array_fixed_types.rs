@@ -2,6 +2,35 @@ use std::ptr::null_mut;
 
 use duckdb_odbc_tests::*;
 
+// Binds a column-wise array of a fixed-length C type: no column size, digits or buffer length.
+unsafe fn bind_input_array(
+    msg: &str,
+    hstmt: SQLHSTMT,
+    num: SQLUSMALLINT,
+    c_type: SQLSMALLINT,
+    sql_type: SQLSMALLINT,
+    values: SQLPOINTER,
+    ind: *mut SQLLEN,
+) {
+    unsafe {
+        execute_and_check!(
+            msg,
+            hstmt,
+            SQLBindParameter,
+            hstmt,
+            num,
+            SQL_PARAM_INPUT,
+            c_type,
+            sql_type,
+            0,
+            0,
+            values,
+            0,
+            ind
+        );
+    }
+}
+
 // A column-wise parameter array of fixed-length C types has to store each set's own value
 #[test]
 fn test_parameter_array_with_fixed_length_types() {
@@ -62,80 +91,50 @@ fn test_parameter_array_with_fixed_length_types() {
             0
         );
 
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (INTEGER)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             1,
-            SQL_PARAM_INPUT,
             SQL_C_SLONG,
             SQL_INTEGER,
-            0,
-            0,
             i_vals.as_mut_ptr().cast(),
-            0,
-            i_ind.as_mut_ptr()
+            i_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (BIGINT)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             2,
-            SQL_PARAM_INPUT,
             SQL_C_SBIGINT,
             SQL_BIGINT,
-            0,
-            0,
             b_vals.as_mut_ptr().cast(),
-            0,
-            b_ind.as_mut_ptr()
+            b_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (DOUBLE)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             3,
-            SQL_PARAM_INPUT,
             SQL_C_DOUBLE,
             SQL_DOUBLE,
-            0,
-            0,
             d_vals.as_mut_ptr().cast(),
-            0,
-            d_ind.as_mut_ptr()
+            d_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (DATE)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             4,
-            SQL_PARAM_INPUT,
             SQL_C_TYPE_DATE,
             SQL_TYPE_DATE,
-            0,
-            0,
             dt_vals.as_mut_ptr().cast(),
-            0,
-            dt_ind.as_mut_ptr()
+            dt_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (TIMESTAMP)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             5,
-            SQL_PARAM_INPUT,
             SQL_C_TYPE_TIMESTAMP,
             SQL_TYPE_TIMESTAMP,
-            0,
-            0,
             ts_vals.as_mut_ptr().cast(),
-            0,
-            ts_ind.as_mut_ptr()
+            ts_ind.as_mut_ptr(),
         );
         execute_and_check!(
             "SQLBindParameter (VARCHAR)",
@@ -270,35 +269,23 @@ fn test_parameter_array_with_a_value_that_does_not_convert() {
             0
         );
         // the date is bound first: a set fails even when a later parameter of it converts
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (DATE)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             1,
-            SQL_PARAM_INPUT,
             SQL_C_TYPE_DATE,
             SQL_TYPE_DATE,
-            0,
-            0,
             dt_vals.as_mut_ptr().cast(),
-            0,
-            dt_ind.as_mut_ptr()
+            dt_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (INTEGER)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             2,
-            SQL_PARAM_INPUT,
             SQL_C_SLONG,
             SQL_INTEGER,
-            0,
-            0,
             i_vals.as_mut_ptr().cast(),
-            0,
-            i_ind.as_mut_ptr()
+            i_ind.as_mut_ptr(),
         );
 
         let ret = SQLExecDirect(

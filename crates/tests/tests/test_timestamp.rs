@@ -667,6 +667,14 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
         SQL_ERROR
     );
 
+    fetch_values_before_1970_and_the_common_era(hstmt);
+    fetch_infinite_values(hstmt);
+
+    close_and_free_statement(hstmt);
+    disconnect_from_database(env, dbc);
+}
+
+fn fetch_values_before_1970_and_the_common_era(hstmt: SQLHSTMT) {
     // values before 1970 and before the common era, fetched as DATE, TIME and TIMESTAMP
     close_cursor(hstmt);
     exec_sql(
@@ -694,7 +702,9 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
         assert_eq!(timestamp.day, 15);
         assert_eq!(timestamp.hour, 0);
     }
+}
 
+fn fetch_infinite_values(hstmt: SQLHSTMT) {
     // infinite values have no date and time parts
     close_cursor(hstmt);
     exec_sql(hstmt, "SELECT 'infinity'::TIMESTAMP, '-infinity'::DATE");
@@ -714,7 +724,4 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
         assert_eq!(ret, SQL_ERROR);
         assert_eq!(access_diagnostic(hstmt, SQL_HANDLE_STMT).0, "22007");
     }
-
-    close_and_free_statement(hstmt);
-    disconnect_from_database(env, dbc);
 }

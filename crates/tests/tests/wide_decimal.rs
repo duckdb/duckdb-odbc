@@ -447,6 +447,16 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
     let (env, dbc) = connect_to_database();
     let hstmt = alloc_statement(dbc);
 
+    fetch_numerics_that_fit(hstmt);
+    fetch_numerics_out_of_range(hstmt);
+    fetch_null_numeric(hstmt);
+    fetch_decimal_as_double(hstmt);
+
+    free_statement(hstmt);
+    disconnect_from_database(env, dbc);
+}
+
+fn fetch_numerics_that_fit(hstmt: SQLHSTMT) {
     let max38 = "99999999999999999999999999999999999999";
     let neg_max38 = format!("-{max38}");
 
@@ -529,7 +539,9 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
         "1",
         38,
     );
+}
 
+fn fetch_numerics_out_of_range(hstmt: SQLHSTMT) {
     // values that need more than 38 digits are refused, never truncated
     check_numeric_out_of_range(
         hstmt,
@@ -581,7 +593,9 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
         check_numeric_out_of_range(hstmt, &ty.full_width_value(false), ty);
         check_numeric_out_of_range(hstmt, &ty.full_width_value(true), ty);
     }
+}
 
+fn fetch_null_numeric(hstmt: SQLHSTMT) {
     // NULL
     exec_sql(hstmt, "SELECT NULL::DECIMAL(300,150)");
     let mut numeric = SQL_NUMERIC_STRUCT::default();
@@ -602,7 +616,9 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
     }
     assert_eq!(numeric_len, SQL_NULL_DATA);
     close_cursor(hstmt);
+}
 
+fn fetch_decimal_as_double(hstmt: SQLHSTMT) {
     // a conversion the application asks for is the engine's cast
     exec_sql(hstmt, "SELECT '1.5'::DECIMAL(300,150)");
     let mut double_val: SQLDOUBLE = 0.0;
@@ -622,9 +638,6 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
     }
     assert_eq!(double_val, 1.5);
     close_cursor(hstmt);
-
-    free_statement(hstmt);
-    disconnect_from_database(env, dbc);
 }
 
 #[test]
@@ -632,6 +645,15 @@ fn test_binding_parameters_to_wide_decimal() {
     let (env, dbc) = connect_to_database();
     let hstmt = alloc_statement(dbc);
 
+    bind_character_parameters(hstmt);
+    insert_wide_character_parameter(hstmt);
+    bind_numeric_structs(hstmt);
+
+    free_statement(hstmt);
+    disconnect_from_database(env, dbc);
+}
+
+fn bind_character_parameters(hstmt: SQLHSTMT) {
     // character parameters, declared as SQL_DECIMAL and as SQL_VARCHAR
     for ty in &WIDE_TYPES {
         for sql_type in [SQL_DECIMAL, SQL_NUMERIC, SQL_VARCHAR] {
@@ -690,7 +712,9 @@ fn test_binding_parameters_to_wide_decimal() {
             }
         }
     }
+}
 
+fn insert_wide_character_parameter(hstmt: SQLHSTMT) {
     // wide character parameters into a table
     exec_sql(
         hstmt,
@@ -733,7 +757,9 @@ fn test_binding_parameters_to_wide_decimal() {
     assert_eq!(fetch_char(hstmt, 1), value);
     close_cursor(hstmt);
     exec_sql(hstmt, "DROP TABLE wide_decimal_params");
+}
 
+fn bind_numeric_structs(hstmt: SQLHSTMT) {
     // a SQL_NUMERIC_STRUCT parameter holds at most 38 digits, which a wide DECIMAL takes as they are
     let mut numeric = SQL_NUMERIC_STRUCT {
         sign: 0,
@@ -816,7 +842,4 @@ fn test_binding_parameters_to_wide_decimal() {
             );
         }
     }
-
-    free_statement(hstmt);
-    disconnect_from_database(env, dbc);
 }
