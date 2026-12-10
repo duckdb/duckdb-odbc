@@ -346,7 +346,6 @@ fn test_row_wise_testing_and_sqlfetchscroll() {
 
     test_many_sql_types(hstmt);
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);

@@ -89,7 +89,6 @@ fn test_sqlbindparameter_with_wvarchar_type() {
 mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     use super::*;
 
-    // ASCII -> UTF-16, for building SQL_C_WCHAR parameter buffers in tests.
     fn fetch_count(hstmt: SQLHSTMT) -> SQLBIGINT {
         let mut count: SQLBIGINT = -1;
         unsafe {

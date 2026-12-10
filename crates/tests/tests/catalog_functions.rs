@@ -731,7 +731,6 @@ fn test_catalog_functions_sqlgettypeinfo_sqltables_sqlcolumns_sqlgetinfo() {
         // required by MS Access
         assert_eq!(2, oac_val_len);
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 
@@ -844,7 +843,6 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
     let mut data_type_w: SQLINTEGER = 0;
     let mut len_or_ind_ptr_w: SQLLEN = 0;
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     unsafe {
         // Create a table with different SQL types
@@ -944,7 +942,6 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         );
     }
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     // Disconnect from the database

@@ -110,7 +110,6 @@ fn array_binding_data_at_execution(hstmt: SQLHSTMT) {
     let mut num_processed: SQLULEN = 0;
 
     unsafe {
-        // Prepare a statement
         prepare(hstmt, "SELECT id FROM bytea_table WHERE t = ?");
 
         // Set STMT attributes PARAM_BIND_TYPE, PARAM_STATUS_PTR, PARAMS_PROCESSED_PTR, and PARAMSET_SIZE
@@ -228,7 +227,6 @@ fn test_sqlbindparameter_sqlparamdata_and_sqlputdata() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     initialize_database(hstmt);
@@ -239,7 +237,6 @@ fn test_sqlbindparameter_sqlparamdata_and_sqlputdata() {
     // Tests data-at-execution for an array of parameters
     array_binding_data_at_execution(hstmt);
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
@@ -251,7 +248,6 @@ fn pivot_statement() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     unsafe {
         exec_sql(
@@ -328,7 +324,6 @@ fn pivot_statement() {
         data_check(hstmt, 4, "608");
         data_check(hstmt, 5, "738");
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 

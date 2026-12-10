@@ -8,14 +8,12 @@ fn test_bools_to_char_conversion() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     unsafe {
         initialize_database(hstmt);
 
         // A simple query with one text param
 
-        // Prepare a statement
         prepare(hstmt, "SELECT id, t, b FROM bool_table WHERE t = ?");
 
         // Bind param
@@ -80,7 +78,6 @@ fn test_bools_to_char_conversion() {
             &mut param_len
         );
 
-        // Execute
         exec_sql(hstmt, "SELECT id, t, b FROM bool_table WHERE b = ?");
 
         // Fetch result
@@ -108,7 +105,6 @@ fn test_bools_to_char_conversion() {
             data_check(hstmt, 3, row[2]);
         }
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 

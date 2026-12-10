@@ -80,7 +80,6 @@ fn block_cursor(hstmt: SQLHSTMT, s: Size, id: *mut SQLINTEGER, id_ind: *mut SQLL
             id_ind
         );
 
-        // Execute the query
         exec_sql(hstmt, "SELECT * FROM test");
 
         let expected_rows_fetched = s.block_count();
@@ -172,7 +171,6 @@ fn scroll_next(hstmt: SQLHSTMT, s: Size) {
         );
         assert_eq!(ret, SQL_SUCCESS_WITH_INFO);
 
-        // Execute the query
         exec_sql(hstmt, "SELECT * FROM test");
 
         // Fetch results using SQLFetchScroll
@@ -184,7 +182,6 @@ fn scroll_next(hstmt: SQLHSTMT, s: Size) {
             fetch_rows(hstmt, &raw const rows_fetched, SQL_FETCH_PRIOR, s);
         }
 
-        // Close the cursor
         close_cursor(hstmt);
         // Unbind the columns
         execute_and_check!("SQLFreeStmt(UNBIND)", hstmt, SQLFreeStmt, hstmt, SQL_UNBIND);
@@ -244,7 +241,6 @@ fn fetch_absolute(hstmt: SQLHSTMT, s: Size) {
         }
         assert_eq!(id, s.table_size());
 
-        // Close the cursor
         close_cursor(hstmt);
     }
 }
@@ -256,7 +252,6 @@ fn test_using_sqlfetchscroll_with_different_orientations() {
         // Connect to the database using SQLConnect
         let (env, dbc) = connect_to_database();
 
-        // Allocate a statement handle
         let hstmt = alloc_statement(dbc);
 
         // Create a temporary table and insert size[i] rows
@@ -276,7 +271,6 @@ fn test_using_sqlfetchscroll_with_different_orientations() {
         drop(id);
         drop(id_ind);
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
 
         disconnect_from_database(env, dbc);

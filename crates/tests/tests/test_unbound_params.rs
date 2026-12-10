@@ -75,7 +75,6 @@ fn test_bound_all_parameters_false_case_with_sqlexecdirect() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     unsafe {
         // Supply parameters
@@ -131,7 +130,6 @@ fn test_bound_all_parameters_false_case_with_sqlexecdirect() {
         assert_eq!(get_int(hstmt, 1), param1);
         assert_eq!(get_string(hstmt, 2), param2);
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 
@@ -149,7 +147,6 @@ fn test_bound_all_parameters_false_case_with_sqlprepare_and_sqlexecute() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     unsafe {
         // Prepare the query
@@ -255,7 +252,6 @@ fn test_bound_all_parameters_false_case_with_sqlprepare_and_sqlexecute() {
         assert_eq!(get_string(hstmt, 1), param2);
         assert_eq!(get_int(hstmt, 2), param1);
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 

@@ -38,7 +38,6 @@ fn test_parameter_quoting_and_in_combination_with_special_characters() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     // Check that the driver escapes quotes correctly
@@ -109,7 +108,6 @@ fn test_parameter_quoting_and_in_combination_with_special_characters() {
         &["1", "param", "2 $'s in an identifier"],
     );
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);

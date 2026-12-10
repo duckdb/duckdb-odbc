@@ -34,7 +34,6 @@ fn test_empty_stubs_should_return_empty_result() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     primary_keys(hstmt);
     foreign_keys(hstmt);
@@ -45,7 +44,6 @@ fn test_empty_stubs_should_return_empty_result() {
     special_columns(hstmt);
     statistics(hstmt);
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     // Disconnect from the database
@@ -449,7 +447,6 @@ fn test_empty_stubs_should_return_error() {
             check_for_error_and_diagnostic_record(ret, dbc, SQL_HANDLE_DBC);
         }
 
-        // Allocate a statement handle
         let hstmt = alloc_statement(dbc);
 
         {
@@ -464,7 +461,6 @@ fn test_empty_stubs_should_return_error() {
             check_for_error_and_diagnostic_record(ret, hstmt, SQL_HANDLE_STMT);
         }
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 

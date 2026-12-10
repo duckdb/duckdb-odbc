@@ -12,7 +12,6 @@ fn test_sqlbindcol_binding_columns_to_application_buffers() {
     // Connect to the database
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     unsafe {
         // Bind the first column (long_value) to a long
@@ -41,7 +40,6 @@ fn test_sqlbindcol_binding_columns_to_application_buffers() {
             &raw mut ind_char_value
         );
 
-        // Execute the query
         exec_sql(
             hstmt,
             "SELECT id, 'foo' || id FROM generate_series(1, 10) id(id)",
@@ -99,7 +97,6 @@ fn test_sqlbindcol_binding_columns_to_application_buffers() {
             }
         }
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 

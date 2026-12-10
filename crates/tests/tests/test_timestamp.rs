@@ -82,7 +82,6 @@ fn test_sqlbindparameter_with_timestamp_type() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     // Create table
@@ -153,7 +152,6 @@ fn test_sqlbindparameter_with_timestamp_type() {
         assert_eq!(fetched.fraction, 123456000);
     }
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
@@ -164,7 +162,6 @@ fn test_sqlbindparameter_with_date_type() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     // Create table
@@ -221,7 +218,6 @@ fn test_sqlbindparameter_with_date_type() {
         assert_eq!(fetched.fraction, 0);
     }
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
@@ -232,7 +228,6 @@ fn test_sqlbindparameter_with_time_type() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     // Create table
@@ -289,7 +284,6 @@ fn test_sqlbindparameter_with_time_type() {
         assert_eq!(fetched.fraction, 0);
     }
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
@@ -459,7 +453,6 @@ fn test_fetching_timestamp_tz_values_as_timestamp() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     let tm_local_st = "2004-07-19 10:23:54";
@@ -493,7 +486,6 @@ fn test_fetching_timestamp_tz_values_as_timestamp() {
     let fetched_diff = sql_timestamp_diff_seconds(&fetched_timestamp_tz, &fetched_timestamp);
     assert_eq!(fetched_diff, os_utc_offset);
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);

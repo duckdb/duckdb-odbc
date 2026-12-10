@@ -114,7 +114,6 @@ fn test_numeric_limits_and_conversion() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     // Test 25.212 with default precision and scale
     prepare(hstmt, "SELECT ?::numeric");
@@ -191,7 +190,6 @@ fn test_numeric_limits_and_conversion() {
         0,
     );
 
-    // Free the statement handle
     close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
@@ -202,7 +200,6 @@ fn test_sql_c_numeric_result_with_zero_fractional_part() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     // val must hold the unscaled value at the column scale, trailing zeros must not be stripped
@@ -285,7 +282,6 @@ fn test_sql_c_numeric_result_with_zero_fractional_part() {
         }
         assert_eq!(rows, 7);
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 

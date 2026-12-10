@@ -7,7 +7,6 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     unsafe {
         // TEST 1: Execute a query that will fail and check the diagnostics
@@ -82,7 +81,6 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
         assert_eq!(ret, SQL_SUCCESS_WITH_INFO);
         assert_eq!(first_endtran_message.len(), text_length as usize);
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 
@@ -94,7 +92,6 @@ fn test_sqlgetdiagrec_with_a_truncated_message() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
     unsafe {
         // The binder error lists all candidate functions, so the message is longer than SQL_MAX_MESSAGE_LENGTH
@@ -248,7 +245,6 @@ fn test_sqlgetdiagrec_with_a_truncated_message() {
         );
         assert_eq!(diag_number, 1);
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 

@@ -8,7 +8,6 @@ fn test_binding_multiple_columsn_at_once() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    // Allocate a statement handle
     let mut hstmt = alloc_statement(dbc);
     unsafe {
         // Create a table
@@ -114,7 +113,6 @@ fn test_binding_multiple_columsn_at_once() {
             c2_ind.as_mut_ptr()
         );
 
-        // Execute the statement
         exec_sql(
             hstmt,
             "INSERT INTO test_tbl (Column1, Column2) VALUES (?, ?)",
@@ -125,7 +123,6 @@ fn test_binding_multiple_columsn_at_once() {
             assert_eq!(status, SQL_PARAM_SUCCESS);
         }
 
-        // Close the cursor
         close_cursor(hstmt);
 
         // Get the data back and verify it
@@ -163,7 +160,6 @@ fn test_binding_multiple_columsn_at_once() {
             }
         }
 
-        // Free the statement handle
         close_and_free_statement(hstmt);
     }
 

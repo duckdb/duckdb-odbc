@@ -4,7 +4,6 @@ use duckdb_odbc_tests::*;
 
 // Execute a query that generates a result set
 fn simple_cursor_commit_test(dbc: SQLHANDLE) {
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     unsafe {
@@ -65,7 +64,6 @@ fn simple_cursor_commit_test(dbc: SQLHANDLE) {
 }
 
 fn prepared_cursor_commit_test(dbc: SQLHANDLE) {
-    // Allocate a statement handle
     let hstmt = alloc_statement(dbc);
 
     unsafe {
@@ -79,7 +77,6 @@ fn prepared_cursor_commit_test(dbc: SQLHANDLE) {
             SQL_COMMIT
         );
 
-        // Prepare a statement
         prepare(hstmt, "SELECT ?::BOOL");
 
         // Commit with a prepared statement
@@ -97,7 +94,6 @@ fn prepared_cursor_commit_test(dbc: SQLHANDLE) {
 }
 
 fn multiple_hstmt_test(dbc: SQLHANDLE) {
-    // Allocate a statement handles
     let hstmt1 = alloc_statement(dbc);
     let hstmt2 = alloc_statement(dbc);
 
@@ -106,7 +102,6 @@ fn multiple_hstmt_test(dbc: SQLHANDLE) {
         exec_sql(hstmt1, "SELECT g FROM generate_series(1,3) g(g)");
         exec_sql(hstmt2, "SELECT g FROM generate_series(1,3) g(g)");
 
-        // Free first statement handle
         close_and_free_statement(hstmt1);
 
         // Commit test after the first handle is released
@@ -151,7 +146,6 @@ fn multiple_hstmt_test(dbc: SQLHANDLE) {
         let ret = SQLFetchScroll(hstmt2, SQL_FETCH_NEXT, 0);
         assert_eq!(ret, SQL_NO_DATA);
 
-        // Free second statement handle
         close_and_free_statement(hstmt2);
     }
 }
