@@ -244,15 +244,8 @@ pub(crate) fn parse_string_filter(
     filter
 }
 
-/// The query of SQLColumns.
-pub(crate) fn get_query_duckdb_columns(
-    catalog_filter: &str,
-    schema_filter: &str,
-    table_filter: &str,
-    column_filter: &str,
-) -> String {
-    let mut sql_duckdb_columns = String::from(
-        r#"
+// The query of SQLColumns without its WHERE and ORDER BY clauses.
+const DUCKDB_COLUMNS_SELECT: &str = r#"
         SELECT * EXCLUDE (mapping, data_type_no_typmod)
         FROM (
             SELECT NULL::VARCHAR AS "TABLE_CAT",
@@ -360,8 +353,16 @@ pub(crate) fn get_query_duckdb_columns(
             END AS "IS_NULLABLE"
             FROM duckdb_columns
         )
-	"#,
-    );
+	"#;
+
+/// The query of SQLColumns.
+pub(crate) fn get_query_duckdb_columns(
+    catalog_filter: &str,
+    schema_filter: &str,
+    table_filter: &str,
+    column_filter: &str,
+) -> String {
+    let mut sql_duckdb_columns = String::from(DUCKDB_COLUMNS_SELECT);
     sql_duckdb_columns += " WHERE ";
     for filter in [catalog_filter, schema_filter, table_filter] {
         if !filter.is_empty() {

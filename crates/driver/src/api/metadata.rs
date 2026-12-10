@@ -81,6 +81,51 @@ unsafe fn text_arguments(arguments: [(*const SQLCHAR, SQLSMALLINT); 4]) -> OdbcR
     Ok(texts)
 }
 
+// The catalogs: all columns but TABLE_CAT are NULL.
+const CATALOGS_QUERY: &str = r#"
+SELECT DISTINCT
+	CAST(catalog_name AS VARCHAR) AS "TABLE_CAT",
+	CAST(NULL         AS VARCHAR) AS "TABLE_SCHEM",
+	CAST(NULL         AS VARCHAR) AS "TABLE_NAME",
+	CAST(NULL         AS VARCHAR) AS "TABLE_TYPE",
+	CAST(NULL         AS VARCHAR) AS "REMARKS"
+FROM information_schema.schemata
+WHERE catalog_name NOT IN (
+	'system',
+	'temp')
+AND catalog_name NOT LIKE '__ducklake_%'
+ORDER BY "TABLE_CAT"
+"#;
+
+// The schemas: all columns but TABLE_SCHEM are NULL.
+const SCHEMAS_QUERY: &str = r#"
+SELECT
+	CAST(NULL        AS VARCHAR) AS "TABLE_CAT",
+	CAST(schema_name AS VARCHAR) AS "TABLE_SCHEM",
+	CAST(NULL        AS VARCHAR) AS "TABLE_NAME",
+	CAST(NULL        AS VARCHAR) AS "TABLE_TYPE",
+	CAST(NULL        AS VARCHAR) AS "REMARKS"
+FROM information_schema.schemata
+WHERE catalog_name NOT IN (
+	'system',
+	'temp')
+AND catalog_name NOT LIKE '__ducklake_%'
+ORDER BY "TABLE_SCHEM"
+"#;
+
+// The table types: all columns but TABLE_TYPE are NULL.
+const TABLE_TYPES_QUERY: &str = r#"
+SELECT
+	CAST(NULL AS VARCHAR) AS "TABLE_CAT",
+	CAST(NULL AS VARCHAR) AS "TABLE_SCHEM",
+	CAST(NULL AS VARCHAR) AS "TABLE_NAME",
+	UNNEST([
+		CAST('TABLE' AS VARCHAR),
+		CAST('VIEW'  AS VARCHAR)
+	]) AS "TABLE_TYPE",
+	CAST(NULL AS VARCHAR) AS "REMARKS"
+"#;
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn tables_internal(
     statement_handle: SQLHSTMT,
@@ -119,61 +164,19 @@ unsafe fn tables_internal(
             && table_n.is_empty()
             && table_tp.is_empty()
         {
-            // the catalogs: all columns but TABLE_CAT are NULL
-            r#"
-SELECT DISTINCT
-	CAST(catalog_name AS VARCHAR) AS "TABLE_CAT",
-	CAST(NULL         AS VARCHAR) AS "TABLE_SCHEM",
-	CAST(NULL         AS VARCHAR) AS "TABLE_NAME",
-	CAST(NULL         AS VARCHAR) AS "TABLE_TYPE",
-	CAST(NULL         AS VARCHAR) AS "REMARKS"
-FROM information_schema.schemata
-WHERE catalog_name NOT IN (
-	'system',
-	'temp')
-AND catalog_name NOT LIKE '__ducklake_%'
-ORDER BY "TABLE_CAT"
-"#
-            .to_owned()
+            CATALOGS_QUERY.to_owned()
         } else if schema_n == SQL_ALL_SCHEMAS
             && catalog_n.is_empty()
             && table_n.is_empty()
             && table_tp.is_empty()
         {
-            // the schemas: all columns but TABLE_SCHEM are NULL
-            r#"
-SELECT
-	CAST(NULL        AS VARCHAR) AS "TABLE_CAT",
-	CAST(schema_name AS VARCHAR) AS "TABLE_SCHEM",
-	CAST(NULL        AS VARCHAR) AS "TABLE_NAME",
-	CAST(NULL        AS VARCHAR) AS "TABLE_TYPE",
-	CAST(NULL        AS VARCHAR) AS "REMARKS"
-FROM information_schema.schemata
-WHERE catalog_name NOT IN (
-	'system',
-	'temp')
-AND catalog_name NOT LIKE '__ducklake_%'
-ORDER BY "TABLE_SCHEM"
-"#
-            .to_owned()
+            SCHEMAS_QUERY.to_owned()
         } else if table_tp == SQL_ALL_TABLE_TYPES
             && catalog_n.is_empty()
             && schema_n.is_empty()
             && table_n.is_empty()
         {
-            // the table types: all columns but TABLE_TYPE are NULL
-            r#"
-SELECT
-	CAST(NULL AS VARCHAR) AS "TABLE_CAT",
-	CAST(NULL AS VARCHAR) AS "TABLE_SCHEM",
-	CAST(NULL AS VARCHAR) AS "TABLE_NAME",
-	UNNEST([
-		CAST('TABLE' AS VARCHAR),
-		CAST('VIEW'  AS VARCHAR)
-	]) AS "TABLE_TYPE",
-	CAST(NULL AS VARCHAR) AS "REMARKS"
-"#
-            .to_owned()
+            TABLE_TYPES_QUERY.to_owned()
         } else {
             get_query_duckdb_tables(
                 &catalog_filter,

@@ -153,6 +153,65 @@ impl DescRecord {
             self.sql_desc_unsigned = SQL_TRUE;
         }
     }
+
+    fn for_result_column(col_type: &OdbcType, name: &str) -> DescRecord {
+        let mut new_record = DescRecord {
+            logical_type: col_type.clone(),
+            sql_desc_base_column_name: name.to_owned(),
+            sql_desc_name: name.to_owned(),
+            sql_desc_label: name.to_owned(),
+            sql_desc_length: name.len() as SQLULEN,
+            sql_desc_unnamed: if name.is_empty() {
+                SQL_UNNAMED
+            } else {
+                SQL_NAMED
+            },
+            ..DescRecord::default()
+        };
+
+        let sql_type = col_type.sql_type();
+        if sql_type == SQL_INTERVAL {
+            // default mapping from INTERVAL -> SQL_INTERVAL_DAY_TO_SECOND
+            new_record.set_sql_desc_type(SQL_INTERVAL_DAY_TO_SECOND);
+        } else {
+            new_record.set_sql_desc_type(sql_type);
+        }
+
+        // unknown types (e.g. UUID) are cast to VARCHAR, see api_info
+        new_record.sql_desc_type_name = if sql_type == SQL_UNKNOWN_TYPE {
+            "VARCHAR".to_owned()
+        } else {
+            col_type.physical_type_name.to_owned()
+        };
+
+        if sql_type == SQL_DECIMAL || sql_type == SQL_NUMERIC {
+            // set_sql_desc_type initializes precision=38, scale=0 for both types; only DECIMAL types need their
+            // own precision/scale
+            if col_type.id == duckdb_neo::logical_type::LogicalTypeID::Decimal {
+                // the descriptor fields are SQLSMALLINT: the width and scale of a wide DECIMAL saturate there,
+                // while SQLDescribeCol and SQLColAttribute report them from the type
+                new_record.sql_desc_precision =
+                    api_info::saturate_to_small_int(u64::from(col_type.decimal_width));
+                new_record.sql_desc_scale =
+                    api_info::saturate_to_small_int(u64::from(col_type.decimal_scale));
+            }
+        } else if sql_type == SQL_TYPE_TIME || sql_type == SQL_TYPE_TIMESTAMP {
+            let precision = SQLSMALLINT::from(col_type.temporal_precision());
+            new_record.sql_desc_precision = precision;
+            // ODBC uses scale for fractional seconds
+            new_record.sql_desc_scale = precision;
+        }
+
+        new_record.sql_desc_display_size = col_type.display_size();
+        new_record.set_desc_unsigned_field(col_type);
+
+        // the name of DuckDB's system catalog
+        new_record.sql_desc_catalog_name = "system".to_owned();
+        // the schema of the column's table is not known: an empty string, as the ODBC docs allow
+        new_record.sql_desc_schema_name = String::new();
+
+        new_record
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -291,56 +350,8 @@ impl OdbcHandleDesc {
         value_ptr: SQLPOINTER,
         buffer_length: SQLINTEGER,
     ) -> SQLRETURN {
-        // descriptor header fields
-        match field_identifier {
-            SQL_DESC_ALLOC_TYPE => return self.return_invalid_field_identifier(true),
-            SQL_DESC_ARRAY_SIZE => {
-                if self.is_id() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                let size = value_ptr as SQLULEN;
-                if size == 0 {
-                    return self.set_field_error(
-                        "Invalid attribute/option identifier.",
-                        SqlState::ST_HY092,
-                    );
-                }
-                self.header.sql_desc_array_size = size;
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_ARRAY_STATUS_PTR => {
-                self.header.sql_desc_array_status_ptr = value_ptr.cast();
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_BIND_OFFSET_PTR => {
-                if self.is_id() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                self.header.sql_desc_bind_offset_ptr = value_ptr.cast();
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_BIND_TYPE => {
-                if self.is_id() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                self.header.sql_desc_bind_type = value_ptr as SQLLEN as SQLINTEGER;
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_COUNT => {
-                if self.is_ird() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                self.header.sql_desc_count = small_int_value(value_ptr);
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_ROWS_PROCESSED_PTR => {
-                if self.is_ad() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                self.header.sql_desc_rows_processed_ptr = value_ptr.cast();
-                return SQL_SUCCESS;
-            }
-            _ => {}
+        if let Some(ret) = self.set_header_field(field_identifier, value_ptr) {
+            return ret;
         }
 
         if rec_number <= 0 {
@@ -348,11 +359,76 @@ impl OdbcHandleDesc {
         }
         let rec_idx = (rec_number - 1) as usize;
         self.get_desc_record(rec_idx);
-        let is_id = self.is_id();
-        let is_ird = self.is_ird();
-        let is_ipd = self.is_ipd();
+        match self.is_readonly_record_field(field_identifier) {
+            None => return self.return_invalid_field_identifier(false),
+            Some(true) => return self.return_invalid_field_identifier(true),
+            Some(false) => {}
+        }
+        // SAFETY: guaranteed by the caller.
+        unsafe { self.set_record_field(rec_idx, field_identifier, value_ptr, buffer_length) }
+    }
 
-        // checking descriptor record fields
+    // None for a field that is not a header field.
+    fn set_header_field(
+        &mut self,
+        field_identifier: SQLSMALLINT,
+        value_ptr: SQLPOINTER,
+    ) -> Option<SQLRETURN> {
+        let ret = match field_identifier {
+            SQL_DESC_ALLOC_TYPE => self.return_invalid_field_identifier(true),
+            SQL_DESC_ARRAY_SIZE => {
+                if self.is_id() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                let size = value_ptr as SQLULEN;
+                if size == 0 {
+                    return Some(self.set_field_error(
+                        "Invalid attribute/option identifier.",
+                        SqlState::ST_HY092,
+                    ));
+                }
+                self.header.sql_desc_array_size = size;
+                SQL_SUCCESS
+            }
+            SQL_DESC_ARRAY_STATUS_PTR => {
+                self.header.sql_desc_array_status_ptr = value_ptr.cast();
+                SQL_SUCCESS
+            }
+            SQL_DESC_BIND_OFFSET_PTR => {
+                if self.is_id() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                self.header.sql_desc_bind_offset_ptr = value_ptr.cast();
+                SQL_SUCCESS
+            }
+            SQL_DESC_BIND_TYPE => {
+                if self.is_id() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                self.header.sql_desc_bind_type = value_ptr as SQLLEN as SQLINTEGER;
+                SQL_SUCCESS
+            }
+            SQL_DESC_COUNT => {
+                if self.is_ird() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                self.header.sql_desc_count = small_int_value(value_ptr);
+                SQL_SUCCESS
+            }
+            SQL_DESC_ROWS_PROCESSED_PTR => {
+                if self.is_ad() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                self.header.sql_desc_rows_processed_ptr = value_ptr.cast();
+                SQL_SUCCESS
+            }
+            _ => return None,
+        };
+        Some(ret)
+    }
+
+    // None for a field that is not a record field.
+    fn is_readonly_record_field(&self, field_identifier: SQLSMALLINT) -> Option<bool> {
         let readonly = match field_identifier {
             SQL_DESC_AUTO_UNIQUE_VALUE
             | SQL_DESC_BASE_COLUMN_NAME
@@ -381,15 +457,21 @@ impl OdbcHandleDesc {
             | SQL_DESC_OCTET_LENGTH
             | SQL_DESC_PRECISION
             | SQL_DESC_SCALE
-            | SQL_DESC_TYPE => is_ird,
-            SQL_DESC_DATA_PTR | SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR => is_id,
-            SQL_DESC_NAME | SQL_DESC_PARAMETER_TYPE | SQL_DESC_UNNAMED => !is_ipd,
-            _ => return self.return_invalid_field_identifier(false),
+            | SQL_DESC_TYPE => self.is_ird(),
+            SQL_DESC_DATA_PTR | SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR => self.is_id(),
+            SQL_DESC_NAME | SQL_DESC_PARAMETER_TYPE | SQL_DESC_UNNAMED => !self.is_ipd(),
+            _ => return None,
         };
-        if readonly {
-            return self.return_invalid_field_identifier(true);
-        }
+        Some(readonly)
+    }
 
+    unsafe fn set_record_field(
+        &mut self,
+        rec_idx: usize,
+        field_identifier: SQLSMALLINT,
+        value_ptr: SQLPOINTER,
+        buffer_length: SQLINTEGER,
+    ) -> SQLRETURN {
         let record = &mut self.records[rec_idx];
         match field_identifier {
             SQL_DESC_CONCISE_TYPE => record.sql_desc_concise_type = small_int_value(value_ptr),
@@ -448,62 +530,8 @@ impl OdbcHandleDesc {
         self.reset();
         self.header.sql_desc_count = 0;
         for (col_type, name) in types.iter().zip(names) {
-            let mut new_record = DescRecord {
-                logical_type: col_type.clone(),
-                sql_desc_base_column_name: name.clone(),
-                sql_desc_name: name.clone(),
-                sql_desc_label: name.clone(),
-                sql_desc_length: name.len() as SQLULEN,
-                sql_desc_unnamed: if name.is_empty() {
-                    SQL_UNNAMED
-                } else {
-                    SQL_NAMED
-                },
-                ..DescRecord::default()
-            };
-
-            let sql_type = col_type.sql_type();
-            if sql_type == SQL_INTERVAL {
-                // default mapping from INTERVAL -> SQL_INTERVAL_DAY_TO_SECOND
-                new_record.set_sql_desc_type(SQL_INTERVAL_DAY_TO_SECOND);
-            } else {
-                new_record.set_sql_desc_type(sql_type);
-            }
-
-            // unknown types (e.g. UUID) are cast to VARCHAR, see api_info
-            new_record.sql_desc_type_name = if sql_type == SQL_UNKNOWN_TYPE {
-                "VARCHAR".to_owned()
-            } else {
-                col_type.physical_type_name.clone()
-            };
-
-            if sql_type == SQL_DECIMAL || sql_type == SQL_NUMERIC {
-                // set_sql_desc_type initializes precision=38, scale=0 for both types; only DECIMAL types need their
-                // own precision/scale
-                if col_type.id == duckdb_neo::logical_type::LogicalTypeID::Decimal {
-                    // the descriptor fields are SQLSMALLINT: the width and scale of a wide DECIMAL saturate there,
-                    // while SQLDescribeCol and SQLColAttribute report them from the type
-                    new_record.sql_desc_precision =
-                        api_info::saturate_to_small_int(u64::from(col_type.decimal_width));
-                    new_record.sql_desc_scale =
-                        api_info::saturate_to_small_int(u64::from(col_type.decimal_scale));
-                }
-            } else if sql_type == SQL_TYPE_TIME || sql_type == SQL_TYPE_TIMESTAMP {
-                let precision = SQLSMALLINT::from(col_type.temporal_precision());
-                new_record.sql_desc_precision = precision;
-                // ODBC uses scale for fractional seconds
-                new_record.sql_desc_scale = precision;
-            }
-
-            new_record.sql_desc_display_size = col_type.display_size();
-            new_record.set_desc_unsigned_field(col_type);
-
-            // the name of DuckDB's system catalog
-            new_record.sql_desc_catalog_name = "system".to_owned();
-            // the schema of the column's table is not known: an empty string, as the ODBC docs allow
-            new_record.sql_desc_schema_name = String::new();
-
-            self.records.push(new_record);
+            self.records
+                .push(DescRecord::for_result_column(col_type, name));
         }
     }
 

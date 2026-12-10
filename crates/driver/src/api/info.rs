@@ -136,8 +136,6 @@ unsafe fn get_info_internal(
     string_length_ptr: *mut SQLSMALLINT,
     char_type: CharType,
 ) -> SQLRETURN {
-    use InfoValue::*;
-
     // SAFETY: the application passes its handle and buffers.
     unsafe {
         if api_info::is_numeric_info_type(info_type) && info_value_ptr.is_null() {
@@ -150,6 +148,26 @@ unsafe fn get_info_internal(
             );
         }
 
+        let value = try_handle!(info_value(connection_handle, info_type));
+        value.write(
+            connection_handle,
+            char_type,
+            info_value_ptr,
+            buffer_length,
+            string_length_ptr,
+        )
+    }
+}
+
+// `Err` is the return code of SQLGetInfo when it writes no value.
+unsafe fn info_value(
+    connection_handle: SQLHDBC,
+    info_type: SQLUSMALLINT,
+) -> Result<InfoValue, SQLRETURN> {
+    use InfoValue::*;
+
+    // SAFETY: the application passes its handle.
+    unsafe {
         let yes = || Str("Y".to_owned());
         let no = || Str("N".to_owned());
 
@@ -347,12 +365,12 @@ unsafe fn get_info_internal(
             SQL_CURSOR_ROLLBACK_BEHAVIOR => USmallInt(SQL_CB_CLOSE),
             SQL_CURSOR_SENSITIVITY => UInteger(SQL_INSENSITIVE as SQLUINTEGER),
             SQL_DATA_SOURCE_NAME => {
-                let dbc = try_handle!(convert_connection(connection_handle));
+                let dbc = convert_connection(connection_handle)?;
                 Str(dbc.get_data_source_name())
             }
             SQL_DATA_SOURCE_READ_ONLY => no(),
             SQL_DATABASE_NAME => {
-                let dbc = try_handle!(convert_connection(connection_handle));
+                let dbc = convert_connection(connection_handle)?;
                 let db_name = dbc.sql_attr_current_catalog.clone();
                 Str(if db_name == IN_MEMORY_PATH {
                     String::new()
@@ -417,10 +435,7 @@ unsafe fn get_info_internal(
                 UInteger(SQL_CA1_ABSOLUTE | SQL_CA1_NEXT | SQL_CA1_RELATIVE)
             }
             SQL_KEYSET_CURSOR_ATTRIBUTES2 => UInteger(0),
-            SQL_KEYWORDS => match reserved_keywords(connection_handle) {
-                Ok(keywords) => Str(keywords),
-                Err(ret) => return ret,
-            },
+            SQL_KEYWORDS => Str(reserved_keywords(connection_handle)?),
             SQL_LIKE_ESCAPE_CLAUSE => yes(),
             SQL_MAX_ASYNC_CONCURRENT_STATEMENTS
             | SQL_MAX_BINARY_LITERAL_LEN
@@ -608,39 +623,54 @@ unsafe fn get_info_internal(
             // ODBC 4 info types asked for by Power Query and Power BI
             SQL_DTC_TRANSACTION_COST | SQL_RETURN_ESCAPE_CLAUSE => UInteger(0),
             _ => {
-                let dbc = try_handle!(convert_connection(connection_handle));
+                let dbc = convert_connection(connection_handle)?;
                 // a success, with a record of the unknown info type
-                return dbc.set_diag(
+                return Err(dbc.set_diag(
                     SQL_SUCCESS,
                     "SQLGetInfo",
                     &format!("Unrecognized attribute: {info_type}"),
                     SqlState::ST_HY092,
-                );
+                ));
             }
         };
+        Ok(value)
+    }
+}
 
-        match value {
-            Str(s) => write_string_info(
-                connection_handle,
-                &s,
-                char_type,
-                info_value_ptr,
-                buffer_length,
-                string_length_ptr,
-            ),
-            UInteger(v) => {
-                store_with_length(v, info_value_ptr, string_length_ptr);
-                SQL_SUCCESS
+impl InfoValue {
+    unsafe fn write(
+        self,
+        connection_handle: SQLHDBC,
+        char_type: CharType,
+        info_value_ptr: SQLPOINTER,
+        buffer_length: SQLSMALLINT,
+        string_length_ptr: *mut SQLSMALLINT,
+    ) -> SQLRETURN {
+        // SAFETY: the application passes its handle and buffers.
+        unsafe {
+            match self {
+                InfoValue::Str(s) => write_string_info(
+                    connection_handle,
+                    &s,
+                    char_type,
+                    info_value_ptr,
+                    buffer_length,
+                    string_length_ptr,
+                ),
+                InfoValue::UInteger(v) => {
+                    store_with_length(v, info_value_ptr, string_length_ptr);
+                    SQL_SUCCESS
+                }
+                InfoValue::USmallInt(v) => {
+                    store_with_length(v, info_value_ptr, string_length_ptr);
+                    SQL_SUCCESS
+                }
+                InfoValue::SmallInt(v) => {
+                    store_with_length(v, info_value_ptr, string_length_ptr);
+                    SQL_SUCCESS
+                }
+                InfoValue::Unwritten => SQL_SUCCESS,
             }
-            USmallInt(v) => {
-                store_with_length(v, info_value_ptr, string_length_ptr);
-                SQL_SUCCESS
-            }
-            SmallInt(v) => {
-                store_with_length(v, info_value_ptr, string_length_ptr);
-                SQL_SUCCESS
-            }
-            Unwritten => SQL_SUCCESS,
         }
     }
 }

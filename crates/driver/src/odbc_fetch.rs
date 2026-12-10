@@ -318,54 +318,8 @@ fn scroll_rowset_begin(
             };
             Ok((begin, SQL_SUCCESS))
         }
-        SQL_FETCH_PRIOR => {
-            if fetcher.rowset_begin == ROWSET_BEFORE_START {
-                return Err(SQL_NO_DATA);
-            }
-            if fetcher.rowset_begin == ROWSET_AFTER_END {
-                // the last rowset: the size of the result set is needed
-                let ret = fetcher.fetch_all();
-                if ret != SQL_SUCCESS {
-                    return Err(ret);
-                }
-                return Ok((
-                    (fetcher.fetched_rows as i64 - rowset_size).max(0),
-                    SQL_SUCCESS,
-                ));
-            }
-            if fetcher.rowset_begin == 0 {
-                fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return Err(SQL_NO_DATA);
-            }
-            if fetcher.rowset_begin < rowset_size {
-                return Ok((0, fetch_before_start_diag(hstmt)));
-            }
-            Ok((fetcher.rowset_begin - rowset_size, SQL_SUCCESS))
-        }
-        SQL_FETCH_ABSOLUTE => {
-            if fetch_offset == 0 {
-                fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return Err(SQL_NO_DATA);
-            }
-            if fetch_offset > 0 {
-                // a row past the end of the result set positions the cursor after it, see fetch
-                return Ok((fetch_offset as i64 - 1, SQL_SUCCESS));
-            }
-            // a negative offset counts from the end: the size of the result set is needed
-            let ret = fetcher.fetch_all();
-            if ret != SQL_SUCCESS {
-                return Err(ret);
-            }
-            let rows_from_end = (-(fetch_offset + 1)) as usize + 1;
-            if rows_from_end <= fetcher.fetched_rows {
-                return Ok(((fetcher.fetched_rows - rows_from_end) as i64, SQL_SUCCESS));
-            }
-            if rows_from_end as i64 > rowset_size {
-                fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return Err(SQL_NO_DATA);
-            }
-            Ok((0, fetch_before_start_diag(hstmt)))
-        }
+        SQL_FETCH_PRIOR => scroll_prior(hstmt, rowset_size),
+        SQL_FETCH_ABSOLUTE => scroll_absolute(hstmt, fetch_offset, rowset_size),
         SQL_FETCH_FIRST => Ok((0, SQL_SUCCESS)),
         _ => Err(hstmt.set_diag(
             SQL_ERROR,
@@ -374,6 +328,65 @@ fn scroll_rowset_begin(
             SqlState::ST_HY106,
         )),
     }
+}
+
+fn scroll_prior(
+    hstmt: &mut OdbcHandleStmt,
+    rowset_size: i64,
+) -> Result<(i64, SQLRETURN), SQLRETURN> {
+    let fetcher = &mut hstmt.odbc_fetcher;
+    if fetcher.rowset_begin == ROWSET_BEFORE_START {
+        return Err(SQL_NO_DATA);
+    }
+    if fetcher.rowset_begin == ROWSET_AFTER_END {
+        // the last rowset: the size of the result set is needed
+        let ret = fetcher.fetch_all();
+        if ret != SQL_SUCCESS {
+            return Err(ret);
+        }
+        return Ok((
+            (fetcher.fetched_rows as i64 - rowset_size).max(0),
+            SQL_SUCCESS,
+        ));
+    }
+    if fetcher.rowset_begin == 0 {
+        fetcher.rowset_begin = ROWSET_BEFORE_START;
+        return Err(SQL_NO_DATA);
+    }
+    if fetcher.rowset_begin < rowset_size {
+        return Ok((0, fetch_before_start_diag(hstmt)));
+    }
+    Ok((fetcher.rowset_begin - rowset_size, SQL_SUCCESS))
+}
+
+fn scroll_absolute(
+    hstmt: &mut OdbcHandleStmt,
+    fetch_offset: SQLLEN,
+    rowset_size: i64,
+) -> Result<(i64, SQLRETURN), SQLRETURN> {
+    let fetcher = &mut hstmt.odbc_fetcher;
+    if fetch_offset == 0 {
+        fetcher.rowset_begin = ROWSET_BEFORE_START;
+        return Err(SQL_NO_DATA);
+    }
+    if fetch_offset > 0 {
+        // a row past the end of the result set positions the cursor after it, see fetch
+        return Ok((fetch_offset as i64 - 1, SQL_SUCCESS));
+    }
+    // a negative offset counts from the end: the size of the result set is needed
+    let ret = fetcher.fetch_all();
+    if ret != SQL_SUCCESS {
+        return Err(ret);
+    }
+    let rows_from_end = (-(fetch_offset + 1)) as usize + 1;
+    if rows_from_end <= fetcher.fetched_rows {
+        return Ok(((fetcher.fetched_rows - rows_from_end) as i64, SQL_SUCCESS));
+    }
+    if rows_from_end as i64 > rowset_size {
+        fetcher.rowset_begin = ROWSET_BEFORE_START;
+        return Err(SQL_NO_DATA);
+    }
+    Ok((0, fetch_before_start_diag(hstmt)))
 }
 
 /// Fetches the rowset at `fetch_orientation` / `fetch_offset` into the bound columns.

@@ -133,6 +133,26 @@ impl ParameterDescriptor {
         }
     }
 
+    // An application's array holds BufferLength bytes per element, the data-at-execution buffer column_size bytes.
+    fn element_size(&self, apd_record: &DescRecord, rec_idx: usize, column_size: SQLULEN) -> usize {
+        let octet_length = self
+            .descs
+            .app()
+            .records
+            .get(rec_idx)
+            .map_or(0, |r| r.sql_desc_octet_length);
+        let owns_buffer = self
+            .pool_allocated_ptr
+            .iter()
+            .any(|buffer| std::ptr::eq(buffer.as_ptr(), apd_record.sql_desc_data_ptr.cast()));
+        let element_size = if octet_length > 0 && !owns_buffer {
+            octet_length
+        } else {
+            column_size as SQLLEN
+        };
+        element_size as usize
+    }
+
     /// The next parameter whose data is sent at execution time (SQLParamData): its data pointer.
     pub(crate) fn get_next_param(&mut self, param: *mut SQLPOINTER) -> SQLRETURN {
         if self.cur_param_idx as SQLSMALLINT >= self.descs.cur_app().header.sql_desc_count {
@@ -452,27 +472,11 @@ fn read_param_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcR
     let column_size = ipd_record.sql_desc_length;
     let precision = i32::from(ipd_record.sql_desc_precision);
     let scale = i32::from(ipd_record.sql_desc_scale);
-    let octet_length = param_desc
-        .descs
-        .app()
-        .records
-        .get(rec_idx)
-        .map_or(0, |r| r.sql_desc_octet_length);
-    // an application's array holds BufferLength bytes per element, the data-at-execution buffer column_size bytes
-    let owns_buffer = param_desc
-        .pool_allocated_ptr
-        .iter()
-        .any(|buffer| std::ptr::eq(buffer.as_ptr(), apd_record.sql_desc_data_ptr.cast()));
-    let element_size = if octet_length > 0 && !owns_buffer {
-        octet_length
-    } else {
-        column_size as SQLLEN
-    } as usize;
     let src = ParamSource {
         data_ptr: sql_data_ptr,
         ind_ptr: param_desc.get_sql_desc_indicator_ptr(apd_record, param_desc.paramset_idx),
         set_idx: param_desc.paramset_idx,
-        element_size,
+        element_size: param_desc.element_size(apd_record, rec_idx, column_size),
     };
 
     if sql_data_ptr.is_null() && sql_ind_ptr.is_null() {
@@ -508,24 +512,40 @@ fn read_param_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcR
         if text_c_type {
             read_string_param(conn, &src, c_type == SQL_C_WCHAR)?
         } else {
-            match sql_type {
-                SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR => read_string_param(conn, &src, false)?,
-                SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => read_string_param(conn, &src, true)?,
-                SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => {
-                    let blob_len = src.ind() as u32 as usize;
-                    let blob = std::slice::from_raw_parts(src.element(), blob_len).to_vec();
-                    BlobValue(blob).value(conn)?
-                }
-                SQL_NUMERIC => read_numeric_param(conn, &src, precision, scale)?,
-                _ => match read_fixed_param(conn, &src, sql_type, c_type)? {
-                    Some(value) => value,
-                    None => return Ok(ParamRead::Failed),
-                },
+            match read_param_of_sql_type(conn, &src, sql_type, c_type, precision, scale)? {
+                Some(value) => value,
+                None => return Ok(ParamRead::Failed),
             }
         }
     };
     stmt.param_desc.set_value(value, rec_idx);
     Ok(ParamRead::Set)
+}
+
+// `None` for a SQL type that is not supported.
+// Safety: the buffer must hold the parameter sets of the C type.
+unsafe fn read_param_of_sql_type(
+    conn: &Connection,
+    src: &ParamSource,
+    sql_type: SQLSMALLINT,
+    c_type: SQLSMALLINT,
+    precision: i32,
+    scale: i32,
+) -> OdbcResult<Option<Value>> {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        Ok(Some(match sql_type {
+            SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR => read_string_param(conn, src, false)?,
+            SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => read_string_param(conn, src, true)?,
+            SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => {
+                let blob_len = src.ind() as u32 as usize;
+                let blob = std::slice::from_raw_parts(src.element(), blob_len).to_vec();
+                BlobValue(blob).value(conn)?
+            }
+            SQL_NUMERIC => read_numeric_param(conn, src, precision, scale)?,
+            _ => return read_fixed_param(conn, src, sql_type, c_type),
+        }))
+    }
 }
 
 // An SQL_NTS indicator is replaced by the length in bytes.

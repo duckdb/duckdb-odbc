@@ -1,6 +1,6 @@
 use odbc_defs::*;
 
-use crate::diagnostic::OdbcDiagnostic;
+use crate::diagnostic::{DiagRecord, OdbcDiagnostic};
 use crate::entry::guarded_on;
 use crate::handle_functions::{convert_handle, try_handle};
 use crate::handles::{OdbcHandle, OdbcHandleType};
@@ -62,48 +62,14 @@ unsafe fn get_diag_field_internal(
             )
         };
 
-        // diag header fields
-        match diag_identifier {
-            SQL_DIAG_CURSOR_ROW_COUNT if is_stmt => {
-                store(diag_info_ptr, diagnostic.header.sql_diag_cursor_row_count);
-                return SQL_SUCCESS;
-            }
-            SQL_DIAG_DYNAMIC_FUNCTION if is_stmt => {
-                return write_string(diagnostic.get_diag_dynamic_function());
-            }
-            SQL_DIAG_DYNAMIC_FUNCTION_CODE if is_stmt => {
-                store(
-                    diag_info_ptr,
-                    diagnostic.header.sql_diag_dynamic_function_code,
-                );
-                return SQL_SUCCESS;
-            }
-            // these fields are available only for statement handles
-            SQL_DIAG_CURSOR_ROW_COUNT
-            | SQL_DIAG_DYNAMIC_FUNCTION
-            | SQL_DIAG_DYNAMIC_FUNCTION_CODE
-            | SQL_DIAG_ROW_COUNT
-                if !is_stmt =>
-            {
-                return SQL_ERROR;
-            }
-            SQL_DIAG_NUMBER => {
-                store(diag_info_ptr, diagnostic.diag_records.len() as SQLINTEGER);
-                return SQL_SUCCESS;
-            }
-            SQL_DIAG_RETURNCODE => {
-                store(diag_info_ptr, diagnostic.header.sql_diag_return_code);
-                return SQL_SUCCESS;
-            }
-            SQL_DIAG_ROW_COUNT => {
-                // the return code, not a row count
-                store(
-                    diag_info_ptr,
-                    diagnostic.header.sql_diag_return_code as SQLLEN,
-                );
-                return SQL_SUCCESS;
-            }
-            _ => {}
+        if let Some(ret) = header_field(
+            diagnostic,
+            is_stmt,
+            diag_identifier,
+            diag_info_ptr,
+            write_string,
+        ) {
+            return ret;
         }
 
         // verify identifier and record index
@@ -117,7 +83,81 @@ unsafe fn get_diag_field_internal(
         let rec_idx = rec_idx as usize;
         let diag_record = &diagnostic.diag_records[rec_idx];
 
-        // diag record fields
+        record_field(
+            diag_record,
+            is_stmt,
+            diag_identifier,
+            diag_info_ptr,
+            write_string,
+        )
+    }
+}
+
+// None for a record field.
+unsafe fn header_field(
+    diagnostic: &OdbcDiagnostic,
+    is_stmt: bool,
+    diag_identifier: SQLSMALLINT,
+    diag_info_ptr: SQLPOINTER,
+    write_string: impl Fn(&str) -> SQLRETURN,
+) -> Option<SQLRETURN> {
+    // SAFETY: the application passes a buffer for the field.
+    unsafe {
+        let ret = match diag_identifier {
+            SQL_DIAG_CURSOR_ROW_COUNT if is_stmt => {
+                store(diag_info_ptr, diagnostic.header.sql_diag_cursor_row_count);
+                SQL_SUCCESS
+            }
+            SQL_DIAG_DYNAMIC_FUNCTION if is_stmt => {
+                write_string(diagnostic.get_diag_dynamic_function())
+            }
+            SQL_DIAG_DYNAMIC_FUNCTION_CODE if is_stmt => {
+                store(
+                    diag_info_ptr,
+                    diagnostic.header.sql_diag_dynamic_function_code,
+                );
+                SQL_SUCCESS
+            }
+            // these fields are available only for statement handles
+            SQL_DIAG_CURSOR_ROW_COUNT
+            | SQL_DIAG_DYNAMIC_FUNCTION
+            | SQL_DIAG_DYNAMIC_FUNCTION_CODE
+            | SQL_DIAG_ROW_COUNT
+                if !is_stmt =>
+            {
+                SQL_ERROR
+            }
+            SQL_DIAG_NUMBER => {
+                store(diag_info_ptr, diagnostic.diag_records.len() as SQLINTEGER);
+                SQL_SUCCESS
+            }
+            SQL_DIAG_RETURNCODE => {
+                store(diag_info_ptr, diagnostic.header.sql_diag_return_code);
+                SQL_SUCCESS
+            }
+            SQL_DIAG_ROW_COUNT => {
+                // the return code, not a row count
+                store(
+                    diag_info_ptr,
+                    diagnostic.header.sql_diag_return_code as SQLLEN,
+                );
+                SQL_SUCCESS
+            }
+            _ => return None,
+        };
+        Some(ret)
+    }
+}
+
+unsafe fn record_field(
+    diag_record: &DiagRecord,
+    is_stmt: bool,
+    diag_identifier: SQLSMALLINT,
+    diag_info_ptr: SQLPOINTER,
+    write_string: impl Fn(&str) -> SQLRETURN,
+) -> SQLRETURN {
+    // SAFETY: the application passes a buffer for the field.
+    unsafe {
         match diag_identifier {
             SQL_DIAG_CLASS_ORIGIN => write_string(diag_record.class_origin()),
             SQL_DIAG_COLUMN_NUMBER => {

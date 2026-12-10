@@ -3,6 +3,7 @@
 
 use duckdb_neo::{
     FromValue, ToValue,
+    connection::Connection,
     logical_type::LogicalTypeID,
     query_result::QueryResult,
     statement::Statement,
@@ -40,16 +41,7 @@ pub(crate) fn prepare_statement(
 ) -> Box<OdbcPreparedStatement> {
     let mut result = Box::<OdbcPreparedStatement>::default();
     let conn = hstmt.dbc().connection();
-    let described = (|| -> OdbcResult<()> {
-        result.statement_type = statement.get_type()?;
-        result.parameter_count = statement.parameter_count()?;
-        if for_repeated_execution {
-            // SAFETY: the statement handle keeps the prepared statement, which close_connection drops before the
-            // connection.
-            result.prepared = Some(unsafe { neo_ext::prepare(&statement, conn) }?);
-        }
-        Ok(())
-    })();
+    let described = result.describe(&statement, conn, for_repeated_execution);
     let parameter_names: Vec<String> = statement
         .parameter_names()
         .map(|names| names.into_iter().map(str::to_owned).collect())
@@ -67,11 +59,40 @@ pub(crate) fn prepare_statement(
 
     // Binding learns the result columns and the parameter types. It can only tell when every parameter type can be
     // inferred, which it cannot for e.g. 'SELECT ?': those are known only once the statement is executed.
-    let bound = (|| -> OdbcResult<()> {
-        let signature = result.statement.as_ref().expect("set above").bind(conn)?;
+    let bound = result.bind_types(conn, &parameter_names);
+    if bound.is_err() {
+        // e.g. a statement that expands into several, whose columns are only known once it runs
+        result.bound_all_parameters = false;
+    }
+    result
+}
+
+impl OdbcPreparedStatement {
+    fn describe(
+        &mut self,
+        statement: &Statement<'static>,
+        conn: &Connection,
+        for_repeated_execution: bool,
+    ) -> OdbcResult<()> {
+        self.statement_type = statement.get_type()?;
+        self.parameter_count = statement.parameter_count()?;
+        if for_repeated_execution {
+            // SAFETY: the statement handle keeps the prepared statement, which close_connection drops before the
+            // connection.
+            self.prepared = Some(unsafe { neo_ext::prepare(statement, conn) }?);
+        }
+        Ok(())
+    }
+
+    fn bind_types(&mut self, conn: &Connection, parameter_names: &[String]) -> OdbcResult<()> {
+        let signature = self
+            .statement
+            .as_ref()
+            .expect("set by prepare_statement")
+            .bind(conn)?;
         let mut all_known = true;
         // the signature orders the parameters by their key ("1", "10", "2", ...): put them in positional order
-        result.parameter_types = vec![OdbcType::default(); parameter_names.len()];
+        self.parameter_types = vec![OdbcType::default(); parameter_names.len()];
         for i in 0..signature.parameters.len()? {
             let odbc_type = OdbcType::try_from(&signature.parameters.field_type(i)?)?;
             all_known = all_known
@@ -79,29 +100,24 @@ pub(crate) fn prepare_statement(
                 && odbc_type.id != LogicalTypeID::Any;
             let name = signature.parameters.name(i)?;
             if let Some(position) = parameter_names.iter().position(|n| n == name) {
-                result.parameter_types[position] = odbc_type;
+                self.parameter_types[position] = odbc_type;
             }
         }
         for i in 0..signature.schema.len()? {
             let odbc_type = OdbcType::try_from(&signature.schema.field_type(i)?)?;
             all_known = all_known && odbc_type.id != LogicalTypeID::Unknown;
-            result.types.push(odbc_type);
-            result.names.push(signature.schema.name(i)?.to_owned());
+            self.types.push(odbc_type);
+            self.names.push(signature.schema.name(i)?.to_owned());
         }
-        result.bound_all_parameters = all_known;
-        result.warn_unbound_parameters = !all_known;
+        self.bound_all_parameters = all_known;
+        self.warn_unbound_parameters = !all_known;
         if !all_known {
-            result.parameter_types.clear();
-            result.types.clear();
-            result.names.clear();
+            self.parameter_types.clear();
+            self.types.clear();
+            self.names.clear();
         }
         Ok(())
-    })();
-    if bound.is_err() {
-        // e.g. a statement that expands into several, whose columns are only known once it runs
-        result.bound_all_parameters = false;
     }
-    result
 }
 
 pub(crate) fn finalize_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
@@ -702,10 +718,21 @@ unsafe fn get_data_internal(
         buffer_length,
         ind: str_len_or_ind_ptr,
     };
+    // SAFETY: the caller guarantees the target buffer for the C type.
+    unsafe { convert_value(hstmt, &data, target_type_resolved) }
+}
+
+// Safety: as get_data_stmt_result.
+#[inline(always)]
+unsafe fn convert_value(
+    hstmt: &mut OdbcHandleStmt,
+    data: &GetDataTarget,
+    target_type: SQLSMALLINT,
+) -> OdbcResult<SQLRETURN> {
     let (val, target, ind) = (&data.val, data.target, data.ind);
     // SAFETY: the caller guarantees the target buffer for the C type.
     unsafe {
-        Ok(match target_type_resolved {
+        Ok(match target_type {
             SQL_C_SHORT | SQL_C_SSHORT => {
                 get_internal_value::<i16>(hstmt, val, LogicalTypeID::SmallInt, target, ind)
             }
@@ -743,13 +770,11 @@ unsafe fn get_data_internal(
             SQL_C_UBIGINT => {
                 get_internal_value::<u64>(hstmt, val, LogicalTypeID::UBigInt, target, ind)
             }
-            SQL_C_WCHAR | SQL_C_BINARY | SQL_C_CHAR => {
-                get_variable_data(hstmt, &data, target_type_resolved)?
-            }
-            SQL_C_NUMERIC => get_numeric(hstmt, &data)?,
-            SQL_C_TYPE_DATE => get_date(hstmt, &data)?,
-            SQL_C_TYPE_TIME => get_time(hstmt, &data)?,
-            SQL_C_TYPE_TIMESTAMP => get_timestamp_struct(hstmt, &data)?,
+            SQL_C_WCHAR | SQL_C_BINARY | SQL_C_CHAR => get_variable_data(hstmt, data, target_type)?,
+            SQL_C_NUMERIC => get_numeric(hstmt, data)?,
+            SQL_C_TYPE_DATE => get_date(hstmt, data)?,
+            SQL_C_TYPE_TIME => get_time(hstmt, data)?,
+            SQL_C_TYPE_TIMESTAMP => get_timestamp_struct(hstmt, data)?,
             SQL_C_INTERVAL_YEAR
             | SQL_C_INTERVAL_MONTH
             | SQL_C_INTERVAL_DAY
@@ -762,9 +787,7 @@ unsafe fn get_data_internal(
             | SQL_C_INTERVAL_DAY_TO_SECOND
             | SQL_C_INTERVAL_HOUR_TO_MINUTE
             | SQL_C_INTERVAL_HOUR_TO_SECOND
-            | SQL_C_INTERVAL_MINUTE_TO_SECOND => {
-                get_interval_struct(hstmt, &data, target_type_resolved)?
-            }
+            | SQL_C_INTERVAL_MINUTE_TO_SECOND => get_interval_struct(hstmt, data, target_type)?,
             _ => hstmt.set_diag(
                 SQL_ERROR,
                 "GetDataStmtResult",
