@@ -435,9 +435,7 @@ fn check_numeric_out_of_range(hstmt: SQLHSTMT, value: &str, ty: WideType) {
         )
     };
     assert_eq!(ret, SQL_ERROR);
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+    let (state, _) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
     assert_eq!(state, "22003");
     // the value is still there for a type that holds it (with the zeros that pad the fraction to the scale)
     assert!(fetch_char(hstmt, 1).starts_with(value));

@@ -48,9 +48,7 @@ fn check_read_file(
         }
         assert_eq!(convert_to_string(&fetched_buf), text);
     } else {
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, expected_state);
         assert!(message.contains(expected_msg), "{message}");
     }

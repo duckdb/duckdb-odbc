@@ -305,9 +305,7 @@ fn pivot_statement() {
             SQL_NTS,
         );
         if ret != SQL_SUCCESS {
-            let mut state = String::new();
-            let mut message = String::new();
-            access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+            let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
             panic!("SQLExecDirect failed with state: {state} and message: {message}");
         }
 

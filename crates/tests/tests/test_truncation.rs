@@ -63,9 +63,7 @@ fn run_after_ird(test: impl FnOnce(&Fixture, SQLHDESC)) {
 
 #[track_caller]
 fn check_diag_code(h: SQLHANDLE, htype: SQLSMALLINT) {
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, h, htype);
+    let (state, _) = access_diagnostic(h, htype);
     assert_eq!(state, "01004");
 }
 

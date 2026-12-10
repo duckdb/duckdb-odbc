@@ -83,17 +83,13 @@ fn test_empty_string() {
             let ret = SQLFetch(hstmt);
             assert_eq!(ret, SQL_ERROR);
         }
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "HY000");
         assert!(message.contains("No statement found"), "{message}");
 
         let ret = unsafe { SQLPrepare(hstmt, convert_to_sqlchar(query).as_mut_ptr(), SQL_NTS) };
         assert_eq!(ret, SQL_ERROR);
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "42000");
         assert!(message.contains("No statement to prepare"), "{message}");
     }

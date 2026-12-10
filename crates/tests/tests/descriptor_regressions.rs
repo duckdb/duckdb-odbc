@@ -414,9 +414,7 @@ fn sqlcopydesc_rejects_an_implementation_row_descriptor_as_target() {
 
     let ret = unsafe { SQLCopyDesc(ard, ird) };
     assert_eq!(ret, SQL_ERROR);
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, ird, SQL_HANDLE_DESC);
+    let (state, _) = access_diagnostic(ird, SQL_HANDLE_DESC);
     assert_eq!(state, "HY016");
 
     tear_down(f);

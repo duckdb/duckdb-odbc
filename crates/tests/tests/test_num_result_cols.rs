@@ -121,9 +121,7 @@ fn test_the_result_columns_after_a_failed_sqlexecdirect() {
             ),
             SQL_ERROR
         );
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (state, _) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "07009");
         close_cursor(hstmt);
 

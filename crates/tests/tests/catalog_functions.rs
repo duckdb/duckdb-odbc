@@ -9,9 +9,7 @@ use duckdb_odbc_tests::*;
 #[track_caller]
 fn check_catalog_fetch(ret: SQLRETURN, hstmt: SQLHSTMT) {
     if ret == SQL_SUCCESS_WITH_INFO {
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "07006");
         assert!(message.contains("Invalid Input Error"), "{message}");
     } else {

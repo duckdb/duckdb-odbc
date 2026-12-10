@@ -323,9 +323,7 @@ fn check_for_error_and_diagnostic_record(
 ) {
     assert_eq!(ret, SQL_ERROR);
 
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, handle, handle_type);
+    let (state, message) = access_diagnostic(handle, handle_type);
     assert_eq!(state, "HYC00");
     assert!(message.contains("not implemented"), "{message}");
 }

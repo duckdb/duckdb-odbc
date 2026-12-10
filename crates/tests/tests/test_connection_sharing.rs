@@ -123,9 +123,7 @@ fn test_connections_to_the_same_database_file_share_it() {
     let (env3, dbc3) = allocate_connection();
     let other_config = format!("{conn_str};threads=1");
     assert_eq!(driver_connect(dbc3, &other_config), SQL_ERROR);
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, dbc3, SQL_HANDLE_DBC);
+    let (state, message) = access_diagnostic(dbc3, SQL_HANDLE_DBC);
     assert_eq!(state, "IM003");
     assert!(message.contains("different configuration"), "{message}");
     free_env_and_dbc(env3, dbc3);
@@ -416,9 +414,7 @@ fn test_manual_commit_mode_after_commented_or_failed_transaction_statements() {
 fn test_connecting_a_connected_handle() {
     let (env, dbc) = connect_to_database();
     assert_eq!(driver_connect(dbc, "Database=:memory:"), SQL_ERROR);
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, dbc, SQL_HANDLE_DBC);
+    let (state, _) = access_diagnostic(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "08002");
 
     // the connection is still usable
@@ -453,9 +449,7 @@ fn test_connections_with_equivalent_configurations_share_a_database() {
     // a different setting
     let (env, dbc, ret) = connect(&format!("{database};threads=2;access_mode=read_write"));
     assert_eq!(ret, SQL_ERROR);
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, dbc, SQL_HANDLE_DBC);
+    let (_, message) = access_diagnostic(dbc, SQL_HANDLE_DBC);
     assert!(message.contains("different configuration"), "{message}");
     free_env_and_dbc(env, dbc);
 
@@ -555,9 +549,7 @@ fn test_sharing_a_database_requires_the_same_runtime_options() {
     let (env3, dbc3) = allocate_connection();
     let conn_str = format!("{database};allowed_directories=['{}/other']", tmpdir.path);
     assert_eq!(driver_connect(dbc3, &conn_str), SQL_ERROR);
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, dbc3, SQL_HANDLE_DBC);
+    let (_, message) = access_diagnostic(dbc3, SQL_HANDLE_DBC);
     assert!(message.contains("different configuration"), "{message}");
     free_env_and_dbc(env3, dbc3);
 

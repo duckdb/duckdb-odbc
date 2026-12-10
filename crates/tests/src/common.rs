@@ -32,9 +32,7 @@ pub fn odbc_check(ret: SQLRETURN, msg: &str, hstmt: SQLHANDLE) {
         _ => eprintln!("{msg}: Unexpected return value"),
     }
     if ret == SQL_ERROR && !hstmt.is_null() {
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (_, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         println!("{message}");
     }
     assert!(SQL_SUCCEEDED(ret), "{msg}: return code {ret}");
@@ -57,77 +55,88 @@ macro_rules! execute_and_check {
 /// never returns `SQL_NO_DATA`, so the diagnostic readers fail there instead of looping forever.
 const MAX_DIAG_RECORDS: SQLSMALLINT = 1000;
 
-/// Reads every diagnostic record of `handle` with `SQLGetDiagRec`: `state` becomes the SQLSTATE of the last
-/// record and each message is appended to `message`.
+/// Reads every diagnostic record of `handle` with `SQLGetDiagRec`: the SQLSTATE of the last record and the messages
+/// of all records, appended.
 #[track_caller]
-pub fn access_diagnostic(
-    state: &mut String,
-    message: &mut String,
-    handle: SQLHANDLE,
-    handle_type: SQLSMALLINT,
-) {
-    let mut sqlstate = [0 as SQLCHAR; 6];
-    let mut native_error: SQLINTEGER = 0;
-    let mut text_length: SQLSMALLINT = 0;
-    let mut rec_num: SQLSMALLINT = 0;
-    let mut ret = SQL_SUCCESS;
-
-    while SQL_SUCCEEDED(ret) {
-        assert!(
-            rec_num < MAX_DIAG_RECORDS,
-            "SQLGetDiagRec returned a record for every record number up to {MAX_DIAG_RECORDS}"
-        );
-        rec_num += 1;
-        let mut message_text = vec![0 as SQLCHAR; 256];
-        ret = unsafe {
-            SQLGetDiagRec(
-                handle_type,
-                handle,
-                rec_num,
-                sqlstate.as_mut_ptr(),
-                &mut native_error,
-                message_text.as_mut_ptr(),
-                message_text.len() as SQLSMALLINT,
-                &mut text_length,
-            )
-        };
-        // The message was truncated: fetch the record again with a buffer that fits it.
-        if ret == SQL_SUCCESS_WITH_INFO && text_length as usize >= message_text.len() {
-            message_text.resize(text_length as usize + 1, 0);
-            ret = unsafe {
+pub fn access_diagnostic(handle: SQLHANDLE, handle_type: SQLSMALLINT) -> (String, String) {
+    let mut state = String::new();
+    let mut message = String::new();
+    let get_record =
+        |rec_num, sqlstate: &mut [SQLCHAR], text: &mut [SQLCHAR], text_length: &mut SQLSMALLINT| {
+            let mut native_error: SQLINTEGER = 0;
+            unsafe {
                 SQLGetDiagRec(
                     handle_type,
                     handle,
                     rec_num,
                     sqlstate.as_mut_ptr(),
                     &mut native_error,
-                    message_text.as_mut_ptr(),
-                    message_text.len() as SQLSMALLINT,
-                    &mut text_length,
+                    text.as_mut_ptr(),
+                    text.len() as SQLSMALLINT,
+                    text_length,
                 )
-            };
-        }
-        if SQL_SUCCEEDED(ret) {
-            *state = convert_to_string(&sqlstate);
-            message.push_str(&convert_to_string(&message_text));
-        }
-    }
-
+            }
+        };
+    let ret = read_diag_records(
+        "SQLGetDiagRec",
+        get_record,
+        |record_state, record_message| {
+            state = record_state;
+            message.push_str(&record_message);
+        },
+    );
     if ret != SQL_NO_DATA {
         odbc_check(ret, "SQLGetDiagRec", handle);
     }
+    (state, message)
 }
 
-/// Like [`access_diagnostic`] with `SQLGetDiagRecW`, except that `message` becomes the last record's message.
+/// Like [`access_diagnostic`] with `SQLGetDiagRecW`, except that the message is the last record's message.
 #[track_caller]
-pub fn access_diagnostic_wide(
-    state: &mut String,
-    message: &mut String,
-    handle: SQLHANDLE,
-    handle_type: SQLSMALLINT,
-) {
-    let mut sqlstate = [0 as SQLWCHAR; 6];
-    let mut native_error: SQLINTEGER = 0;
+pub fn access_diagnostic_wide(handle: SQLHANDLE, handle_type: SQLSMALLINT) -> (String, String) {
+    let mut state = String::new();
+    let mut message = String::new();
+    let get_record = |rec_num,
+                      sqlstate: &mut [SQLWCHAR],
+                      text: &mut [SQLWCHAR],
+                      text_length: &mut SQLSMALLINT| {
+        let mut native_error: SQLINTEGER = 0;
+        unsafe {
+            SQLGetDiagRecW(
+                handle_type,
+                handle,
+                rec_num,
+                sqlstate.as_mut_ptr(),
+                &mut native_error,
+                text.as_mut_ptr(),
+                text.len() as SQLSMALLINT,
+                text_length,
+            )
+        }
+    };
+    let ret = read_diag_records(
+        "SQLGetDiagRecW",
+        get_record,
+        |record_state, record_message| {
+            state = record_state;
+            message = record_message;
+        },
+    );
+    if ret != SQL_NO_DATA {
+        odbc_check(ret, "SQLGetDiagRecW", null_mut());
+    }
+    (state, message)
+}
+
+// Calls `get_record(rec_num, sqlstate, message_text, text_length)` for record 1, 2, ... while it succeeds, passing the
+// SQLSTATE and message of each record to `on_record`; returns the code that ended the loop.
+#[track_caller]
+fn read_diag_records<C: OdbcChar>(
+    function: &str,
+    mut get_record: impl FnMut(SQLSMALLINT, &mut [C], &mut [C], &mut SQLSMALLINT) -> SQLRETURN,
+    mut on_record: impl FnMut(String, String),
+) -> SQLRETURN {
+    let mut sqlstate = [C::default(); 6];
     let mut text_length: SQLSMALLINT = 0;
     let mut rec_num: SQLSMALLINT = 0;
     let mut ret = SQL_SUCCESS;
@@ -135,47 +144,24 @@ pub fn access_diagnostic_wide(
     while SQL_SUCCEEDED(ret) {
         assert!(
             rec_num < MAX_DIAG_RECORDS,
-            "SQLGetDiagRecW returned a record for every record number up to {MAX_DIAG_RECORDS}"
+            "{function} returned a record for every record number up to {MAX_DIAG_RECORDS}"
         );
         rec_num += 1;
-        let mut message_text = vec![0 as SQLWCHAR; 256];
-        ret = unsafe {
-            SQLGetDiagRecW(
-                handle_type,
-                handle,
-                rec_num,
-                sqlstate.as_mut_ptr(),
-                &mut native_error,
-                message_text.as_mut_ptr(),
-                message_text.len() as SQLSMALLINT,
-                &mut text_length,
-            )
-        };
+        let mut message_text = vec![C::default(); 256];
+        ret = get_record(rec_num, &mut sqlstate, &mut message_text, &mut text_length);
         // The message was truncated: fetch the record again with a buffer that fits it.
         if ret == SQL_SUCCESS_WITH_INFO && text_length as usize >= message_text.len() {
-            message_text.resize(text_length as usize + 1, 0);
-            ret = unsafe {
-                SQLGetDiagRecW(
-                    handle_type,
-                    handle,
-                    rec_num,
-                    sqlstate.as_mut_ptr(),
-                    &mut native_error,
-                    message_text.as_mut_ptr(),
-                    message_text.len() as SQLSMALLINT,
-                    &mut text_length,
-                )
-            };
+            message_text.resize(text_length as usize + 1, C::default());
+            ret = get_record(rec_num, &mut sqlstate, &mut message_text, &mut text_length);
         }
         if SQL_SUCCEEDED(ret) {
-            *state = convert_to_string(&sqlstate);
-            *message = convert_to_string(&message_text);
+            on_record(
+                convert_to_string(&sqlstate),
+                convert_to_string(&message_text),
+            );
         }
     }
-
-    if ret != SQL_NO_DATA {
-        odbc_check(ret, "SQLGetDiagRecW", null_mut());
-    }
+    ret
 }
 
 /// Gets column `col_num` of the current row as `SQL_C_CHAR` (256-byte buffer) and asserts it equals

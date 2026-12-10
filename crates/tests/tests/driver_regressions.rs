@@ -17,14 +17,6 @@ use std::time::Duration;
 
 use duckdb_odbc_tests::*;
 
-#[track_caller]
-fn diagnostic(handle: SQLHANDLE, handle_type: SQLSMALLINT) -> (String, String) {
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, handle, handle_type);
-    (state, message)
-}
-
 // A handle that another thread of the test uses.
 struct SharedHandle(SQLHANDLE);
 
@@ -68,7 +60,7 @@ fn sqlcancel_interrupts_a_query_running_on_another_thread() {
         ret
     });
     assert_eq!(ret, SQL_ERROR);
-    let (_, message) = diagnostic(hstmt, SQL_HANDLE_STMT);
+    let (_, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
     assert!(message.contains("Interrupted"), "{message}");
 
     // the statement and the connection are usable afterwards
@@ -86,7 +78,7 @@ fn set_app_desc(hstmt: SQLHSTMT, attribute: SQLINTEGER, desc: SQLPOINTER) -> SQL
 #[track_caller]
 fn check_refused(hstmt: SQLHSTMT, attribute: SQLINTEGER, desc: SQLPOINTER, sqlstate: &str) {
     assert_eq!(set_app_desc(hstmt, attribute, desc), SQL_ERROR);
-    assert_eq!(diagnostic(hstmt, SQL_HANDLE_STMT).0, sqlstate);
+    assert_eq!(access_diagnostic(hstmt, SQL_HANDLE_STMT).0, sqlstate);
 }
 
 #[test]
@@ -163,13 +155,13 @@ fn statement_text_that_is_not_utf8_is_refused() {
 
     let ret = unsafe { SQLExecDirect(hstmt, latin1.as_mut_ptr(), SQL_NTS) };
     assert_eq!(ret, SQL_ERROR);
-    let (state, message) = diagnostic(hstmt, SQL_HANDLE_STMT);
+    let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
     assert_eq!(state, "42000");
     assert!(message.contains("Input is not valid UTF-8"), "{message}");
 
     let ret = unsafe { SQLPrepare(hstmt, latin1.as_mut_ptr(), SQL_NTS) };
     assert_eq!(ret, SQL_ERROR);
-    let (state, message) = diagnostic(hstmt, SQL_HANDLE_STMT);
+    let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
     assert_eq!(state, "42000");
     assert!(message.contains("Input is not valid UTF-8"), "{message}");
 
@@ -204,7 +196,7 @@ fn a_connection_string_that_is_not_utf8_is_refused() {
         )
     };
     assert_eq!(ret, SQL_ERROR);
-    let (state, message) = diagnostic(dbc, SQL_HANDLE_DBC);
+    let (state, message) = access_diagnostic(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "HY000");
     assert!(message.contains("Input is not valid UTF-8"), "{message}");
     // no database was created
@@ -230,7 +222,7 @@ fn sqldriverconnect_refuses_a_negative_buffer_length() {
         )
     };
     assert_eq!(ret, SQL_ERROR);
-    assert_eq!(diagnostic(dbc, SQL_HANDLE_DBC).0, "HY090");
+    assert_eq!(access_diagnostic(dbc, SQL_HANDLE_DBC).0, "HY090");
     free_connection(env, dbc);
 }
 
@@ -282,7 +274,7 @@ fn a_runtime_option_the_engine_refuses_is_reported_with_one_error_type() {
         )
     };
     assert_eq!(ret, SQL_ERROR);
-    let (state, message) = diagnostic(dbc, SQL_HANDLE_DBC);
+    let (state, message) = access_diagnostic(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "IM003");
     assert!(
         message.ends_with(
@@ -438,7 +430,7 @@ fn sqlgetdata_sets_every_field_of_an_interval_struct() {
 #[track_caller]
 fn check_not_utf8(ret: SQLRETURN, handle: SQLHANDLE, handle_type: SQLSMALLINT, sqlstate: &str) {
     assert_eq!(ret, SQL_ERROR);
-    let (state, message) = diagnostic(handle, handle_type);
+    let (state, message) = access_diagnostic(handle, handle_type);
     assert_eq!(state, sqlstate);
     assert!(message.contains("Input is not valid UTF-8"), "{message}");
 }

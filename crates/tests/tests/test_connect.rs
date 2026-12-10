@@ -117,9 +117,7 @@ fn connect_with_incorrect_param(param: &str) {
     };
     assert_eq!(ret, SQL_SUCCESS_WITH_INFO);
 
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, dbc, SQL_HANDLE_DBC);
+    let (_, message) = access_diagnostic(dbc, SQL_HANDLE_DBC);
     assert!(message.contains("Invalid keyword"), "{message}");
     assert!(message.contains("Did you mean: "), "{message}");
 
