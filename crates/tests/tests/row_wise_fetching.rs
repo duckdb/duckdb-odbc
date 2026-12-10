@@ -318,7 +318,7 @@ fn test_many_sql_types(hstmt: SQLHSTMT) {
             assert_eq!(row.n.scale, 3);
             assert_eq!(row.n.sign, 1);
             assert_eq!(
-                (row.n.val[0] as usize) | ((row.n.val[1] as usize) << 8),
+                usize::from(u16::from_le_bytes([row.n.val[0], row.n.val[1]])),
                 i * 1000
             );
             assert_ne!(row.vchar_len_or_ind, SQL_NO_DATA as SQLLEN);

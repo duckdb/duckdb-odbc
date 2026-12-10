@@ -437,21 +437,23 @@ fn os_utc_offset_seconds(timestamp_st: &str) -> i64 {
     local_instant - utc_instant
 }
 
-fn sql_timestamp_to_tm(ts: &SQL_TIMESTAMP_STRUCT) -> c_time::Tm {
-    c_time::Tm {
-        tm_year: ts.year as c_int - 1900,
-        tm_mon: ts.month as c_int - 1,
-        tm_mday: ts.day as c_int,
-        tm_hour: ts.hour as c_int,
-        tm_min: ts.minute as c_int,
-        tm_sec: ts.second as c_int,
-        ..Default::default()
+impl From<&SQL_TIMESTAMP_STRUCT> for c_time::Tm {
+    fn from(ts: &SQL_TIMESTAMP_STRUCT) -> Self {
+        c_time::Tm {
+            tm_year: ts.year as c_int - 1900,
+            tm_mon: ts.month as c_int - 1,
+            tm_mday: ts.day as c_int,
+            tm_hour: ts.hour as c_int,
+            tm_min: ts.minute as c_int,
+            tm_sec: ts.second as c_int,
+            ..Default::default()
+        }
     }
 }
 
 fn sql_timestamp_diff_seconds(ts1: &SQL_TIMESTAMP_STRUCT, ts2: &SQL_TIMESTAMP_STRUCT) -> i64 {
-    let mut tm1 = sql_timestamp_to_tm(ts1);
-    let mut tm2 = sql_timestamp_to_tm(ts2);
+    let mut tm1 = c_time::Tm::from(ts1);
+    let mut tm2 = c_time::Tm::from(ts2);
     let instant1 = c_time::mktime(&mut tm1);
     let instant2 = c_time::mktime(&mut tm2);
     instant1 - instant2

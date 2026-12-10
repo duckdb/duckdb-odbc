@@ -3,6 +3,7 @@
 //! that matter to the driver: just past the 128-bit tier, the 256-bit range, the last width that fits a byte, and
 //! one that does not.
 
+use std::fmt;
 use std::ptr::null_mut;
 
 use duckdb_odbc_tests::*;
@@ -19,20 +20,24 @@ const fn wide(width: u32, scale: u32) -> WideType {
 
 const WIDE_TYPES: [WideType; 4] = [wide(39, 2), wide(76, 10), wide(255, 0), wide(300, 150)];
 
-fn type_name(ty: &WideType) -> String {
-    format!("DECIMAL({},{})", ty.width, ty.scale)
+impl fmt::Display for WideType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DECIMAL({},{})", self.width, self.scale)
+    }
 }
 
-// A value that uses every digit of the type, e.g. 1234567.89 for DECIMAL(9,2)
-fn full_width_value(ty: &WideType, negative: bool) -> String {
-    let mut result = String::from(if negative { "-" } else { "" });
-    for i in 0..ty.width {
-        if i == ty.width - ty.scale {
-            result += if i == 0 { "0." } else { "." };
+impl WideType {
+    // A value that uses every digit of the type, e.g. 1234567.89 for DECIMAL(9,2)
+    fn full_width_value(self, negative: bool) -> String {
+        let mut result = String::from(if negative { "-" } else { "" });
+        for i in 0..self.width {
+            if i == self.width - self.scale {
+                result += if i == 0 { "0." } else { "." };
+            }
+            result.push((b'1' + (i % 9) as u8) as char);
         }
-        result.push((b'1' + (i % 9) as u8) as char);
+        result
     }
-    result
 }
 
 fn fetch_char(hstmt: SQLHSTMT, col: SQLUSMALLINT) -> String {
@@ -186,7 +191,7 @@ fn test_wide_decimal_column_metadata() {
 
     let mut query = String::from("SELECT ");
     for ty in &WIDE_TYPES {
-        query += &format!("NULL::{} AS d{}, ", type_name(ty), ty.width);
+        query += &format!("NULL::{ty} AS d{}, ", ty.width);
     }
     // decimal arithmetic widens past 38 digits by default
     query += "999999999999999999999999999999999999.99::DECIMAL(38,2) + 1::DECIMAL(38,2) AS s";
@@ -303,12 +308,8 @@ fn test_fetching_wide_decimal_as_characters() {
 
     for ty in &WIDE_TYPES {
         for negative in [false, true] {
-            let value = full_width_value(ty, negative);
-            let query = format!(
-                "SELECT '{value}'::{}, NULL::{}",
-                type_name(ty),
-                type_name(ty)
-            );
+            let value = ty.full_width_value(negative);
+            let query = format!("SELECT '{value}'::{ty}, NULL::{ty}");
             exec_sql(hstmt, &query);
             unsafe {
                 execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -343,8 +344,8 @@ fn test_fetching_wide_decimal_as_characters() {
 
     // bound columns
     let ty = wide(300, 150);
-    let value = full_width_value(&ty, true);
-    exec_sql(hstmt, &format!("SELECT '{value}'::{}", type_name(&ty)));
+    let value = ty.full_width_value(true);
+    exec_sql(hstmt, &format!("SELECT '{value}'::{ty}"));
     let mut content = vec![0 as SQLCHAR; 1024];
     let mut content_len: SQLLEN = 0;
     unsafe {
@@ -387,7 +388,7 @@ fn check_numeric_fits(
     expected_unscaled: &str,
     expected_scale: i32,
 ) {
-    exec_sql(hstmt, &format!("SELECT '{value}'::{}", type_name(&ty)));
+    exec_sql(hstmt, &format!("SELECT '{value}'::{ty}"));
     let mut numeric = SQL_NUMERIC_STRUCT {
         precision: 0xAB,
         scale: 0xABu8 as SQLSCHAR,
@@ -419,7 +420,7 @@ fn check_numeric_fits(
 // Fetches a value of the type as SQL_C_NUMERIC; the value does not fit SQL_NUMERIC_STRUCT
 #[track_caller]
 fn check_numeric_out_of_range(hstmt: SQLHSTMT, value: &str, ty: WideType) {
-    exec_sql(hstmt, &format!("SELECT '{value}'::{}", type_name(&ty)));
+    exec_sql(hstmt, &format!("SELECT '{value}'::{ty}"));
     let mut numeric = SQL_NUMERIC_STRUCT::default();
     let mut numeric_len: SQLLEN = 0;
     let ret = unsafe {
@@ -579,8 +580,8 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
         wide(300, 150),
     );
     for ty in WIDE_TYPES {
-        check_numeric_out_of_range(hstmt, &full_width_value(&ty, false), ty);
-        check_numeric_out_of_range(hstmt, &full_width_value(&ty, true), ty);
+        check_numeric_out_of_range(hstmt, &ty.full_width_value(false), ty);
+        check_numeric_out_of_range(hstmt, &ty.full_width_value(true), ty);
     }
 
     // NULL
@@ -637,15 +638,12 @@ fn test_binding_parameters_to_wide_decimal() {
     for ty in &WIDE_TYPES {
         for sql_type in [SQL_DECIMAL, SQL_NUMERIC, SQL_VARCHAR] {
             for negative in [false, true] {
-                let value = full_width_value(ty, negative);
+                let value = ty.full_width_value(negative);
                 let mut value_buf = convert_to_sqlchar(&value);
                 let mut value_len: SQLLEN = SQL_NTS as SQLLEN;
                 let mut value_len2: SQLLEN = SQL_NTS as SQLLEN;
                 unsafe {
-                    prepare(
-                        hstmt,
-                        &format!("SELECT ?::{}, typeof(?::{})", type_name(ty), type_name(ty)),
-                    );
+                    prepare(hstmt, &format!("SELECT ?::{ty}, typeof(?::{ty})"));
                     execute_and_check!(
                         "SQLBindParameter",
                         hstmt,
@@ -680,7 +678,7 @@ fn test_binding_parameters_to_wide_decimal() {
                     execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
                 }
                 assert_eq!(fetch_char(hstmt, 1), value);
-                assert_eq!(fetch_char(hstmt, 2), type_name(ty));
+                assert_eq!(fetch_char(hstmt, 2), ty.to_string());
                 close_cursor(hstmt);
                 unsafe {
                     execute_and_check!(
@@ -701,7 +699,7 @@ fn test_binding_parameters_to_wide_decimal() {
         "CREATE OR REPLACE TABLE wide_decimal_params (id INTEGER, d DECIMAL(300,150))",
     );
     let ty = wide(300, 150);
-    let value = full_width_value(&ty, true);
+    let value = ty.full_width_value(true);
     let mut wide_value = convert_to_sqlwchar_nts(&value);
     let mut wide_len: SQLLEN = SQL_NTS as SQLLEN;
     unsafe {

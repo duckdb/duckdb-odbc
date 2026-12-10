@@ -1,3 +1,5 @@
+use std::str::FromStr;
+
 use duckdb_odbc_tests::*;
 
 const EXPECTED_ERROR: &str = "error";
@@ -224,12 +226,7 @@ fn approx_eq(actual: f64, expected: f64) -> bool {
         || margin_comparison(f64::from(f32::EPSILON) * 100.0 * expected.abs())
 }
 
-fn stoi(s: &str) -> i64 {
-    s.parse()
-        .unwrap_or_else(|_| panic!("not an integer: {s:?}"))
-}
-
-fn stoull(s: &str) -> u64 {
+fn parse<T: FromStr>(s: &str) -> T {
     s.parse()
         .unwrap_or_else(|_| panic!("not an integer: {s:?}"))
 }
@@ -251,15 +248,15 @@ fn convert_to_types(sql_type: SQLSMALLINT, result: &[u8], expected_result: &str)
                 assert_eq!(wresult, SQLWCHAR::from(expected_char));
             }
         }
-        SQL_C_SSHORT => assert_eq!(read::<i16>(result), stoi(expected_result) as i16),
-        SQL_C_USHORT => assert_eq!(read::<u16>(result), stoi(expected_result) as u16),
+        SQL_C_SSHORT => assert_eq!(read::<i16>(result), parse::<i64>(expected_result) as i16),
+        SQL_C_USHORT => assert_eq!(read::<u16>(result), parse::<i64>(expected_result) as u16),
         SQL_C_SLONG => assert_eq!(
             read::<SQLINTEGER>(result),
-            stoi(expected_result) as SQLINTEGER
+            parse::<i64>(expected_result) as SQLINTEGER
         ),
         SQL_C_ULONG => assert_eq!(
             read::<SQLUINTEGER>(result),
-            stoi(expected_result) as SQLUINTEGER
+            parse::<i64>(expected_result) as SQLUINTEGER
         ),
         SQL_C_FLOAT => {
             let actual = read::<SQLREAL>(result);
@@ -277,12 +274,12 @@ fn convert_to_types(sql_type: SQLSMALLINT, result: &[u8], expected_result: &str)
                 "{actual} != Approx({expected})"
             );
         }
-        SQL_C_BIT => assert_eq!(read::<u8>(result), stoi(expected_result) as u8),
-        SQL_C_STINYINT => assert_eq!(read::<i8>(result), stoi(expected_result) as i8),
-        SQL_C_UTINYINT => assert_eq!(read::<u8>(result), stoi(expected_result) as u8),
-        SQL_C_SBIGINT => assert_eq!(read::<SQLBIGINT>(result), stoi(expected_result)),
+        SQL_C_BIT => assert_eq!(read::<u8>(result), parse::<i64>(expected_result) as u8),
+        SQL_C_STINYINT => assert_eq!(read::<i8>(result), parse::<i64>(expected_result) as i8),
+        SQL_C_UTINYINT => assert_eq!(read::<u8>(result), parse::<i64>(expected_result) as u8),
+        SQL_C_SBIGINT => assert_eq!(read::<SQLBIGINT>(result), parse(expected_result)),
         // SQL_C_BOOKMARK is SQL_C_UBIGINT (64-bit) or SQL_C_ULONG, SQL_C_VARBOOKMARK is SQL_C_BINARY.
-        SQL_C_UBIGINT => assert_eq!(read::<SQLUBIGINT>(result), stoull(expected_result)),
+        SQL_C_UBIGINT => assert_eq!(read::<SQLUBIGINT>(result), parse(expected_result)),
         SQL_C_BINARY => {
             assert_eq!(
                 convert_hex_to_string(result, expected_result.len()),
@@ -292,37 +289,40 @@ fn convert_to_types(sql_type: SQLSMALLINT, result: &[u8], expected_result: &str)
         SQL_C_TYPE_DATE => {
             let date = read::<SQL_DATE_STRUCT>(result);
             let split_expected_result: Vec<&str> = expected_result.split('-').collect();
-            assert_eq!(i64::from(date.year), stoi(split_expected_result[0]));
-            assert_eq!(i64::from(date.month), stoi(split_expected_result[1]));
-            assert_eq!(i64::from(date.day), stoi(split_expected_result[2]));
+            assert_eq!(i64::from(date.year), parse(split_expected_result[0]));
+            assert_eq!(i64::from(date.month), parse(split_expected_result[1]));
+            assert_eq!(i64::from(date.day), parse(split_expected_result[2]));
         }
         SQL_C_TYPE_TIME => {
             let time = read::<SQL_TIME_STRUCT>(result);
             let split_expected_result: Vec<&str> = expected_result.split('-').collect();
-            assert_eq!(i64::from(time.hour), stoi(split_expected_result[0]));
-            assert_eq!(i64::from(time.minute), stoi(split_expected_result[1]));
-            assert_eq!(i64::from(time.second), stoi(split_expected_result[2]));
+            assert_eq!(i64::from(time.hour), parse(split_expected_result[0]));
+            assert_eq!(i64::from(time.minute), parse(split_expected_result[1]));
+            assert_eq!(i64::from(time.second), parse(split_expected_result[2]));
         }
         SQL_C_TYPE_TIMESTAMP => {
             let timestamp = read::<SQL_TIMESTAMP_STRUCT>(result);
             let split_expected_result: Vec<&str> = expected_result.split('-').collect();
-            assert_eq!(i64::from(timestamp.year), stoi(split_expected_result[0]));
-            assert_eq!(i64::from(timestamp.month), stoi(split_expected_result[1]));
-            assert_eq!(i64::from(timestamp.day), stoi(split_expected_result[2]));
-            assert_eq!(i64::from(timestamp.hour), stoi(split_expected_result[3]));
-            assert_eq!(i64::from(timestamp.minute), stoi(split_expected_result[4]));
-            assert_eq!(i64::from(timestamp.second), stoi(split_expected_result[5]));
+            assert_eq!(i64::from(timestamp.year), parse(split_expected_result[0]));
+            assert_eq!(i64::from(timestamp.month), parse(split_expected_result[1]));
+            assert_eq!(i64::from(timestamp.day), parse(split_expected_result[2]));
+            assert_eq!(i64::from(timestamp.hour), parse(split_expected_result[3]));
+            assert_eq!(i64::from(timestamp.minute), parse(split_expected_result[4]));
+            assert_eq!(i64::from(timestamp.second), parse(split_expected_result[5]));
             assert_eq!(
                 i64::from(timestamp.fraction),
-                stoi(split_expected_result[6])
+                parse(split_expected_result[6])
             );
         }
         SQL_C_NUMERIC => {
             let numeric = read::<SQL_NUMERIC_STRUCT>(result);
             let split_expected_result: Vec<&str> = expected_result.split(':').collect();
-            assert_eq!(i64::from(numeric.precision), stoi(split_expected_result[0]));
-            assert_eq!(i64::from(numeric.scale), stoi(split_expected_result[1]));
-            assert_eq!(i64::from(numeric.sign), stoi(split_expected_result[2]));
+            assert_eq!(
+                i64::from(numeric.precision),
+                parse(split_expected_result[0])
+            );
+            assert_eq!(i64::from(numeric.scale), parse(split_expected_result[1]));
+            assert_eq!(i64::from(numeric.sign), parse(split_expected_result[2]));
             assert_eq!(
                 convert_hex_to_string(&numeric.val, split_expected_result[3].len()),
                 split_expected_result[3]
@@ -344,7 +344,7 @@ fn convert_to_types(sql_type: SQLSMALLINT, result: &[u8], expected_result: &str)
         | SQL_C_INTERVAL_HOUR_TO_SECOND
         | SQL_C_INTERVAL_MINUTE_TO_SECOND => {
             let interval = read::<SQL_INTERVAL_STRUCT>(result);
-            let split_expected_result: Vec<i64> = expected_result.split('-').map(stoi).collect();
+            let split_expected_result: Vec<i64> = expected_result.split('-').map(parse).collect();
             assert_eq!(i64::from(interval.interval_sign), split_expected_result[0]);
             // SAFETY: both union members are plain integers.
             let (year_month, day_second) =

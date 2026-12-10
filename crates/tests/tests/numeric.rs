@@ -2,15 +2,6 @@ use std::ptr::null_mut;
 
 use duckdb_odbc_tests::*;
 
-fn hex_to_int(c: u8) -> u8 {
-    match c {
-        b'0'..=b'9' => c - b'0',
-        b'a'..=b'f' => c - b'a' + 10,
-        b'A'..=b'F' => c - b'A' + 10,
-        _ => panic!("invalid hex-encoded numeric value"),
-    }
-}
-
 fn build_numeric_struct(sign: u8, hexval: &str, precision: u8, scale: u8) -> SQL_NUMERIC_STRUCT {
     let mut numeric = SQL_NUMERIC_STRUCT {
         precision,
@@ -25,7 +16,10 @@ fn build_numeric_struct(sign: u8, hexval: &str, precision: u8, scale: u8) -> SQL
         if len >= SQL_MAX_NUMERIC_LEN {
             panic!("hex-encoded numeric value too long");
         }
-        numeric.val[len] = (hex_to_int(pair[0]) << 4) | hex_to_int(pair[1]);
+        numeric.val[len] = std::str::from_utf8(pair)
+            .ok()
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            .expect("invalid hex-encoded numeric value");
     }
     numeric
 }
@@ -279,10 +273,7 @@ fn test_sql_c_numeric_result_with_zero_fractional_part() {
             assert_eq!(numeric.precision, 18);
             assert_eq!(numeric.scale, 2);
 
-            let mut unscaled: i64 = 0;
-            for i in (0..size_of::<i64>()).rev() {
-                unscaled = (unscaled << 8) | i64::from(numeric.val[i]);
-            }
+            let mut unscaled = i64::from_le_bytes(numeric.val[..8].try_into().unwrap());
             if numeric.sign == 0 {
                 unscaled = -unscaled;
             }
