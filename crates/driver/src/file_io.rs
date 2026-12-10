@@ -22,7 +22,7 @@ pub(crate) fn file_size_bytes(path: &str) -> Result<u64, String> {
 }
 
 /// The first `max_size_bytes` bytes of the file.
-pub(crate) fn file_read_to_string(path: &str, max_size_bytes: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn file_read_bytes(path: &str, max_size_bytes: u64) -> Result<Vec<u8>, String> {
     let read = || -> std::io::Result<Vec<u8>> {
         let mut result = Vec::new();
         fs::File::open(path)?

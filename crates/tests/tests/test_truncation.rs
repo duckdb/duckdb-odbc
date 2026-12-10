@@ -20,7 +20,7 @@ fn set_up() -> Fixture {
     let hstmt = alloc_statement(dbc);
     unsafe {
         execute_and_check!(
-            "SQLExecuteDirectW",
+            "SQLPrepareW",
             hstmt,
             SQLPrepareW,
             hstmt,

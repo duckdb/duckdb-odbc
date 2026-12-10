@@ -15,7 +15,9 @@ use crate::common::{OdbcResult, create_varchar};
 use crate::descriptor::{DescRecord, DescriptorPair};
 use crate::diagnostic::SqlState;
 use crate::handles::{OdbcHandleDbc, OdbcHandleStmt};
-use crate::odbc_utils::{MAX_NUMERIC_STRUCT_PRECISION, convert_sqlchar_to_bytes};
+use crate::odbc_utils::{
+    MAX_NUMERIC_STRUCT_PRECISION, convert_sqlchar_to_bytes, write_if_not_null,
+};
 use crate::widechar;
 
 // The widest DECIMAL that is stored as a 64-bit integer.
@@ -85,7 +87,7 @@ impl ParameterDescriptor {
     pub(crate) fn set_param_processed_ptr(&mut self, value_ptr: *mut SQLULEN) {
         self.descs.imp_mut().header.sql_desc_rows_processed_ptr = value_ptr;
         // SAFETY: the application passes a writable SQLULEN or null.
-        unsafe { crate::odbc_utils::write_if_not_null(value_ptr, 0) };
+        unsafe { write_if_not_null(value_ptr, 0) };
     }
 
     pub(crate) fn get_param_processed_ptr(&self) -> *mut SQLULEN {
@@ -167,7 +169,7 @@ impl ParameterDescriptor {
         let ind_ptr = self.get_sql_desc_indicator_ptr(apd_record, self.cur_paramset_idx);
         // SAFETY: the application passes writable pointers and keeps its bound buffers valid.
         unsafe {
-            crate::odbc_utils::write_if_not_null(param, data_ptr);
+            write_if_not_null(param, data_ptr);
             let rows_processed = self.descs.imp().header.sql_desc_rows_processed_ptr;
             if !rows_processed.is_null() {
                 *rows_processed += 1;
@@ -205,7 +207,7 @@ impl ParameterDescriptor {
                 ind_ptr = ind_ptr.wrapping_offset(offset);
             }
             // SAFETY: the application keeps the bound indicator writable.
-            unsafe { crate::odbc_utils::write_if_not_null(ind_ptr, SQL_NULL_DATA) };
+            unsafe { write_if_not_null(ind_ptr, SQL_NULL_DATA) };
             return;
         }
         self.descs.cur_app_mut().records[cur_param_idx].sql_desc_data_ptr = data_ptr;
@@ -362,9 +364,7 @@ impl ParameterDescriptor {
         self.paramset_idx += 1;
         let rows_processed = self.descs.imp().header.sql_desc_rows_processed_ptr;
         // SAFETY: the application keeps SQL_ATTR_PARAMS_PROCESSED_PTR writable.
-        unsafe {
-            crate::odbc_utils::write_if_not_null(rows_processed, self.paramset_idx as SQLULEN)
-        };
+        unsafe { write_if_not_null(rows_processed, self.paramset_idx as SQLULEN) };
         if self.paramset_idx as SQLULEN == self.descs.cur_app().header.sql_desc_array_size {
             return SQL_SUCCESS;
         }

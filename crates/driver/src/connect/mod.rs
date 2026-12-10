@@ -303,8 +303,8 @@ impl<'a> Connect<'a> {
             .filter(|(_, seen)| !**seen)
             .map(|(key, _)| key.clone())
             .collect();
+        const MAX_VAL_LEN: usize = 256;
         for key in unset {
-            const MAX_VAL_LEN: usize = 256;
             let mut char_val = [0 as c_char; MAX_VAL_LEN];
             let Ok(converted_key) = CString::new(key.as_str()) else {
                 continue;

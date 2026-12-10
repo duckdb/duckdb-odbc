@@ -244,11 +244,10 @@ pub(crate) mod timestamp {
     }
 
     pub(crate) fn from_datetime(days: i32, time_micros: i64) -> Result<i64, String> {
-        let parts = (date::convert(days), time::convert(time_micros));
         if !date::is_finite(days) {
             return Err("Date and time not in timestamp range".to_owned());
         }
-        try_from_parts(parts.0, parts.1)
+        try_from_parts(date::convert(days), time::convert(time_micros))
             .ok_or_else(|| "Date and time not in timestamp range".to_owned())
     }
 

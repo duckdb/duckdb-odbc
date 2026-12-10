@@ -95,7 +95,7 @@ pub(crate) fn read_sql_file(
         .into());
     }
 
-    let file_bytes = file_io::file_read_to_string(session_init_sql_file, file_size)?;
+    let file_bytes = file_io::file_read_bytes(session_init_sql_file, file_size)?;
 
     if !session_init_sql_file_sha256.is_empty() {
         let expected_sha256 = session_init_sql_file_sha256.to_ascii_lowercase();

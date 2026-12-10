@@ -326,7 +326,7 @@ fn sqlexecute_reads_an_array_of_wide_string_parameters() {
             SQLSetStmtAttr,
             hstmt,
             SQL_ATTR_PARAMSET_SIZE,
-            SET_COUNT as SQLPOINTER,
+            convert_to_sqlpointer(SET_COUNT),
             0
         );
         execute_and_check!(
@@ -367,7 +367,7 @@ fn sqlexecute_reads_an_array_of_wide_string_parameters() {
             SQLSetStmtAttr,
             hstmt,
             SQL_ATTR_PARAMSET_SIZE,
-            1 as SQLPOINTER,
+            convert_to_sqlpointer(1),
             0
         );
     }
@@ -559,7 +559,7 @@ fn sqlexecute_reads_parameter_arrays_at_buffer_length_strides() {
             SQLSetStmtAttr,
             hstmt,
             SQL_ATTR_PARAMSET_SIZE,
-            SET_COUNT as SQLPOINTER,
+            convert_to_sqlpointer(SET_COUNT),
             0
         );
         execute_and_check!(
@@ -615,7 +615,7 @@ fn sqlexecute_reads_parameter_arrays_at_buffer_length_strides() {
             SQLSetStmtAttr,
             hstmt,
             SQL_ATTR_PARAMSET_SIZE,
-            1 as SQLPOINTER,
+            convert_to_sqlpointer(1),
             0
         );
     }

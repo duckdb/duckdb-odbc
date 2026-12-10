@@ -13,6 +13,7 @@ use crate::api_info;
 use crate::common::OdbcResult;
 use crate::diagnostic::SqlState;
 use crate::handles::{OdbcBoundCol, OdbcHandleStmt};
+use crate::odbc_utils::write_if_not_null;
 use crate::statement_functions;
 
 const SINGLE_VALUE_FETCH: SQLULEN = 1;
@@ -468,7 +469,7 @@ pub(crate) fn fetch(
     }
 
     // SAFETY: the application keeps SQL_ATTR_ROWS_FETCHED_PTR writable.
-    unsafe { crate::odbc_utils::write_if_not_null(hstmt.rows_fetched_ptr, rowset_idx as SQLULEN) };
+    unsafe { write_if_not_null(hstmt.rows_fetched_ptr, rowset_idx as SQLULEN) };
     let fetcher = &mut hstmt.odbc_fetcher;
     fetcher.row_count = fetcher
         .row_count

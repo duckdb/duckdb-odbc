@@ -43,7 +43,7 @@ fn set_desc_field_value(
             desc,
             rec_number,
             field,
-            value as SQLPOINTER,
+            convert_to_sqlpointer(value),
             0
         );
     }
@@ -70,7 +70,7 @@ fn get_desc_field<T: Default>(desc: SQLHDESC, rec_number: SQLSMALLINT, field: SQ
 
 #[track_caller]
 fn get_desc_pointer(desc: SQLHDESC, rec_number: SQLSMALLINT, field: SQLSMALLINT) -> SQLPOINTER {
-    get_desc_field::<usize>(desc, rec_number, field) as SQLPOINTER
+    convert_to_sqlpointer(get_desc_field::<usize>(desc, rec_number, field))
 }
 
 #[test]
