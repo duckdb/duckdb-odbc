@@ -21,7 +21,7 @@
 #undef Yield
 #endif
 
-#include "duckdb_cpp/duckdb_cpp.hpp"
+#include "duckdb_cpp.hpp"
 
 // the standard headers the driver relies on, which DuckDB's internal headers used to pull in
 #include <algorithm>
