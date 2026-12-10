@@ -581,24 +581,6 @@ impl OdbcHandleStmt {
 
     /// `value` cast to the type with the given id; the statement keeps the type for its next values.
     pub(crate) fn cast(&self, value: &Value, id: LogicalTypeID) -> OdbcResult<Value> {
-        self.with_type(id, |conn, target| value.cast(conn, target))
-    }
-
-    /// The value rendered as text, as a cast to VARCHAR does.
-    pub(crate) fn value_to_string(&self, value: &Value) -> OdbcResult<String> {
-        common::value_to_string(value, |value| self.cast(value, LogicalTypeID::Varchar))
-    }
-
-    /// A NULL value of the untyped NULL type, which the statement keeps like those of [`Self::cast`].
-    pub(crate) fn null_value(&self) -> OdbcResult<Value> {
-        self.with_type(LogicalTypeID::SqlNull, Value::null)
-    }
-
-    fn with_type<T>(
-        &self,
-        id: LogicalTypeID,
-        use_type: impl FnOnce(&Connection, &LogicalType) -> duckdb_neo::Result<T>,
-    ) -> OdbcResult<T> {
         let conn = self.dbc().connection();
         let mut types = self.cast_types.borrow_mut();
         let target = match types.iter().position(|(cached, _)| *cached == id) {
@@ -608,7 +590,22 @@ impl OdbcHandleStmt {
                 &types[types.len() - 1].1
             }
         };
-        Ok(use_type(conn, target)?)
+        Ok(value.cast(conn, target)?)
+    }
+
+    /// The value rendered as text, as a cast to VARCHAR does.
+    pub(crate) fn value_to_string(&self, value: &Value) -> OdbcResult<String> {
+        common::value_to_string(value, |value| self.cast(value, LogicalTypeID::Varchar))
+    }
+
+    /// A NULL value of the untyped NULL type. Its type is built from text for every value: that runs in the
+    /// connection's transaction, so it fails once the transaction is aborted.
+    pub(crate) fn null_value(&self) -> OdbcResult<Value> {
+        let conn = self.dbc().connection();
+        Ok(Value::null(
+            conn,
+            &create_type(conn, LogicalTypeID::SqlNull)?,
+        )?)
     }
 
     /// Adds a diagnostic record with the data source name of the connection and returns `ret`.
