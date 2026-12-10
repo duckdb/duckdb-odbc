@@ -44,10 +44,7 @@ unsafe fn get_diag_field_internal(
     string_length_ptr: *mut SQLSMALLINT,
     char_type: CharType,
 ) -> SQLRETURN {
-    if !matches!(
-        handle_type,
-        SQL_HANDLE_ENV | SQL_HANDLE_DBC | SQL_HANDLE_STMT | SQL_HANDLE_DESC
-    ) {
+    if OdbcHandleType::try_from(handle_type).is_err() {
         return SQL_ERROR;
     }
     // SAFETY: the application passes its handle and a buffer for the field.
@@ -122,7 +119,7 @@ unsafe fn get_diag_field_internal(
 
         // diag record fields
         match diag_identifier {
-            SQL_DIAG_CLASS_ORIGIN => write_string(diagnostic.get_diag_class_origin(rec_idx)),
+            SQL_DIAG_CLASS_ORIGIN => write_string(diag_record.class_origin()),
             SQL_DIAG_COLUMN_NUMBER => {
                 if !is_stmt {
                     return SQL_ERROR;
@@ -145,8 +142,8 @@ unsafe fn get_diag_field_internal(
                 SQL_SUCCESS
             }
             SQL_DIAG_SERVER_NAME => write_string(&diag_record.sql_diag_server_name),
-            SQL_DIAG_SQLSTATE => write_string(&diag_record.sql_diag_sqlstate),
-            SQL_DIAG_SUBCLASS_ORIGIN => write_string(diagnostic.get_diag_subclass_origin(rec_idx)),
+            SQL_DIAG_SQLSTATE => write_string(diag_record.sql_diag_sqlstate.code()),
+            SQL_DIAG_SUBCLASS_ORIGIN => write_string(diag_record.subclass_origin()),
             _ => SQL_ERROR,
         }
     }
@@ -281,12 +278,8 @@ unsafe fn get_diag_rec_internal(
                 text_length_ptr,
             )
         };
-        let target_type = match handle_type {
-            SQL_HANDLE_ENV => OdbcHandleType::Env,
-            SQL_HANDLE_DBC => OdbcHandleType::Dbc,
-            SQL_HANDLE_STMT => OdbcHandleType::Stmt,
-            SQL_HANDLE_DESC => OdbcHandleType::Desc,
-            _ => return SQL_INVALID_HANDLE,
+        let Ok(target_type) = OdbcHandleType::try_from(handle_type) else {
+            return SQL_INVALID_HANDLE;
         };
         if hdl.handle_type != target_type {
             write_message(&format!(
@@ -312,7 +305,7 @@ unsafe fn get_diag_rec_internal(
         let diag_record = &diagnostic.diag_records[rec_number as usize - 1];
         if !sql_state.is_null() {
             write_string_with_len_in_chars(
-                &diag_record.sql_diag_sqlstate,
+                diag_record.sql_diag_sqlstate.code(),
                 char_type,
                 sql_state,
                 6,

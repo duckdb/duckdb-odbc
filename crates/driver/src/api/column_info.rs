@@ -89,17 +89,14 @@ unsafe fn describe_col_internal(
             name_length_ptr,
         );
 
-        write_if_not_null(data_type_ptr, api_info::find_related_sql_type(col_type.id));
-        write_if_not_null(
-            column_size_ptr,
-            api_info::get_column_size(&col_type) as SQLULEN,
-        );
+        write_if_not_null(data_type_ptr, col_type.sql_type());
+        write_if_not_null(column_size_ptr, col_type.column_size() as SQLULEN);
         let decimal_digits = if col_type.id == LogicalTypeID::Decimal {
             api_info::saturate_to_small_int(u64::from(col_type.decimal_scale))
         } else {
-            match api_info::find_related_sql_type(col_type.id) {
+            match col_type.sql_type() {
                 SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP => {
-                    SQLSMALLINT::from(api_info::get_temporal_precision(col_type.id))
+                    SQLSMALLINT::from(col_type.temporal_precision())
                 }
                 _ => 0,
             }

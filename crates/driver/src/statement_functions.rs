@@ -75,7 +75,7 @@ pub(crate) fn prepare_statement(
         // the signature orders the parameters by their key ("1", "10", "2", ...): put them in positional order
         result.parameter_types = vec![OdbcType::default(); parameter_names.len()];
         for i in 0..signature.parameters.len()? {
-            let odbc_type = OdbcType::new(&signature.parameters.field_type(i)?)?;
+            let odbc_type = OdbcType::try_from(&signature.parameters.field_type(i)?)?;
             all_known = all_known
                 && odbc_type.id != LogicalTypeID::Unknown
                 && odbc_type.id != LogicalTypeID::Any;
@@ -85,7 +85,7 @@ pub(crate) fn prepare_statement(
             }
         }
         for i in 0..signature.schema.len()? {
-            let odbc_type = OdbcType::new(&signature.schema.field_type(i)?)?;
+            let odbc_type = OdbcType::try_from(&signature.schema.field_type(i)?)?;
             all_known = all_known && odbc_type.id != LogicalTypeID::Unknown;
             result.types.push(odbc_type);
             result.names.push(signature.schema.name(i)?.to_owned());
@@ -205,7 +205,7 @@ fn read_result_schema(hstmt: &mut OdbcHandleStmt, res: &QueryResult<'_>) -> Odbc
     for i in 0..schema.len()? {
         hstmt
             .result_types
-            .push(OdbcType::new(&schema.field_type(i)?)?);
+            .push(OdbcType::try_from(&schema.field_type(i)?)?);
         hstmt.result_names.push(schema.name(i)?.to_owned());
     }
     hstmt.result_type = res.result_type()?;
@@ -903,16 +903,11 @@ unsafe fn get_date(hstmt: &mut OdbcHandleStmt, data: &GetDataTarget) -> OdbcResu
         }
         _ => return throw_invalid_cast("GetDataStmtResult", val, LogicalTypeID::Date, hstmt),
     };
-    let parts = date::convert(days);
     // SAFETY: the caller guarantees a buffer for a SQL_DATE_STRUCT and a writable indicator or null.
     unsafe {
         data.target
             .cast::<SQL_DATE_STRUCT>()
-            .write_unaligned(SQL_DATE_STRUCT {
-                year: parts.year as SQLSMALLINT,
-                month: parts.month as SQLUSMALLINT,
-                day: parts.day as SQLUSMALLINT,
-            });
+            .write_unaligned(date::convert(days).into());
         odbc_utils::write_if_not_null(data.ind, size_of::<SQL_DATE_STRUCT>() as SQLLEN);
     }
     Ok(SQL_SUCCESS)
@@ -948,16 +943,11 @@ unsafe fn get_time(hstmt: &mut OdbcHandleStmt, data: &GetDataTarget) -> OdbcResu
         }
         _ => return throw_invalid_cast("GetDataStmtResult", val, LogicalTypeID::Time, hstmt),
     };
-    let parts = time::convert(micros);
     // SAFETY: the caller guarantees a buffer for a SQL_TIME_STRUCT and a writable indicator or null.
     unsafe {
         data.target
             .cast::<SQL_TIME_STRUCT>()
-            .write_unaligned(SQL_TIME_STRUCT {
-                hour: parts.hour as SQLUSMALLINT,
-                minute: parts.minute as SQLUSMALLINT,
-                second: parts.second as SQLUSMALLINT,
-            });
+            .write_unaligned(time::convert(micros).into());
         odbc_utils::write_if_not_null(data.ind, size_of::<SQL_TIME_STRUCT>() as SQLLEN);
     }
     Ok(SQL_SUCCESS)
@@ -1019,17 +1009,18 @@ unsafe fn get_timestamp_struct(
             SqlState::ST_22007,
         ));
     };
+    let (date_struct, time_struct) = (SQL_DATE_STRUCT::from(d), SQL_TIME_STRUCT::from(t));
     // SAFETY: the caller guarantees a buffer for a SQL_TIMESTAMP_STRUCT and a writable indicator or null.
     unsafe {
         data.target
             .cast::<SQL_TIMESTAMP_STRUCT>()
             .write_unaligned(SQL_TIMESTAMP_STRUCT {
-                year: d.year as SQLSMALLINT,
-                month: d.month as SQLUSMALLINT,
-                day: d.day as SQLUSMALLINT,
-                hour: t.hour as SQLUSMALLINT,
-                minute: t.minute as SQLUSMALLINT,
-                second: t.second as SQLUSMALLINT,
+                year: date_struct.year,
+                month: date_struct.month,
+                day: date_struct.day,
+                hour: time_struct.hour,
+                minute: time_struct.minute,
+                second: time_struct.second,
                 fraction: (t.micros as SQLUINTEGER).wrapping_mul(1000),
             });
         odbc_utils::write_if_not_null(data.ind, size_of::<SQL_TIMESTAMP_STRUCT>() as SQLLEN);
@@ -1189,17 +1180,10 @@ pub(crate) fn bind_parameter_stmt(
     // must not wrap around to a small precision
     ipd_record.sql_desc_precision = api_info::saturate_to_small_int(column_size as u64);
     ipd_record.sql_desc_scale = decimal_digits;
-    let ipd_ret = ipd_record.set_sql_data_type(parameter_type);
+    ipd_record.set_sql_data_type(parameter_type);
 
     let apd_record = hstmt.param_desc.descs.app_mut().get_desc_record(param_idx);
-    if ipd_ret == SQL_ERROR || apd_record.set_sql_data_type(value_type) == SQL_ERROR {
-        return hstmt.set_diag(
-            SQL_ERROR,
-            "SQLBindParameter",
-            "Invalid data type.",
-            SqlState::ST_HY004,
-        );
-    }
+    apd_record.set_sql_data_type(value_type);
     apd_record.sql_desc_data_ptr = parameter_value_ptr;
     apd_record.sql_desc_octet_length = buffer_length;
     apd_record.sql_desc_indicator_ptr = str_len_or_ind_ptr;

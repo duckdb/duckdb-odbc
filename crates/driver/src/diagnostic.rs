@@ -163,7 +163,7 @@ pub(crate) struct DiagRecord {
     pub(crate) sql_diag_native: SQLINTEGER,
     pub(crate) sql_diag_row_number: SQLLEN,
     pub(crate) sql_diag_server_name: String,
-    pub(crate) sql_diag_sqlstate: String,
+    pub(crate) sql_diag_sqlstate: SqlState,
     pub(crate) sql_diag_message_text: String,
 }
 
@@ -174,8 +174,24 @@ impl DiagRecord {
             sql_diag_native: 0,
             sql_diag_row_number: SQL_NO_ROW_NUMBER,
             sql_diag_server_name: server_name.to_owned(),
-            sql_diag_sqlstate: sqlstate.code().to_owned(),
+            sql_diag_sqlstate: sqlstate,
             sql_diag_message_text: msg.to_owned(),
+        }
+    }
+
+    pub(crate) fn class_origin(&self) -> &'static str {
+        if self.sql_diag_sqlstate.code().contains("IM") {
+            "ODBC 3.0"
+        } else {
+            "ISO 9075"
+        }
+    }
+
+    pub(crate) fn subclass_origin(&self) -> &'static str {
+        if ODBC3_SUBCLASS_ORIGIN.contains(&self.sql_diag_sqlstate.code()) {
+            "ODBC 3.0"
+        } else {
+            "ISO 9075"
         }
     }
 }
@@ -271,22 +287,5 @@ impl OdbcDiagnostic {
 
     pub(crate) fn verify_record_index(&self, rec_idx: SQLINTEGER) -> bool {
         rec_idx >= 0 && (rec_idx as usize) < self.diag_records.len()
-    }
-
-    pub(crate) fn get_diag_class_origin(&self, rec_idx: usize) -> &'static str {
-        if self.diag_records[rec_idx].sql_diag_sqlstate.contains("IM") {
-            "ODBC 3.0"
-        } else {
-            "ISO 9075"
-        }
-    }
-
-    pub(crate) fn get_diag_subclass_origin(&self, rec_idx: usize) -> &'static str {
-        let sqlstate = self.diag_records[rec_idx].sql_diag_sqlstate.as_str();
-        if ODBC3_SUBCLASS_ORIGIN.contains(&sqlstate) {
-            "ODBC 3.0"
-        } else {
-            "ISO 9075"
-        }
     }
 }

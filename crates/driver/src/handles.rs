@@ -51,8 +51,10 @@ pub(crate) enum OdbcHandleType {
     Desc,
 }
 
-impl OdbcHandleType {
-    fn from_tag(tag: u8) -> Option<Self> {
+impl TryFrom<u8> for OdbcHandleType {
+    type Error = ();
+
+    fn try_from(tag: u8) -> Result<Self, ()> {
         [
             OdbcHandleType::Env,
             OdbcHandleType::Dbc,
@@ -61,8 +63,25 @@ impl OdbcHandleType {
         ]
         .into_iter()
         .find(|handle_type| *handle_type as u8 == tag)
+        .ok_or(())
     }
+}
 
+impl TryFrom<SQLSMALLINT> for OdbcHandleType {
+    type Error = ();
+
+    fn try_from(handle_type: SQLSMALLINT) -> Result<Self, ()> {
+        match handle_type {
+            SQL_HANDLE_ENV => Ok(OdbcHandleType::Env),
+            SQL_HANDLE_DBC => Ok(OdbcHandleType::Dbc),
+            SQL_HANDLE_STMT => Ok(OdbcHandleType::Stmt),
+            SQL_HANDLE_DESC => Ok(OdbcHandleType::Desc),
+            _ => Err(()),
+        }
+    }
+}
+
+impl OdbcHandleType {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             OdbcHandleType::Env => "ENV",
@@ -108,7 +127,7 @@ impl OdbcHandle {
         if magic != HANDLE_MAGIC {
             return None;
         }
-        OdbcHandleType::from_tag(tag)
+        OdbcHandleType::try_from(tag).ok()
     }
 }
 
@@ -635,7 +654,7 @@ impl OdbcHandleStmt {
                 ..DescRecord::default()
             };
 
-            let sql_type = api_info::find_related_sql_type(col_type.id);
+            let sql_type = col_type.sql_type();
             if sql_type == SQL_INTERVAL {
                 // default mapping from INTERVAL -> SQL_INTERVAL_DAY_TO_SECOND
                 new_record.set_sql_desc_type(SQL_INTERVAL_DAY_TO_SECOND);
@@ -662,13 +681,13 @@ impl OdbcHandleStmt {
                         api_info::saturate_to_small_int(u64::from(col_type.decimal_scale));
                 }
             } else if sql_type == SQL_TYPE_TIME || sql_type == SQL_TYPE_TIMESTAMP {
-                let precision = SQLSMALLINT::from(api_info::get_temporal_precision(col_type.id));
+                let precision = SQLSMALLINT::from(col_type.temporal_precision());
                 new_record.sql_desc_precision = precision;
                 // ODBC uses scale for fractional seconds
                 new_record.sql_desc_scale = precision;
             }
 
-            new_record.sql_desc_display_size = api_info::get_display_size(col_type);
+            new_record.sql_desc_display_size = col_type.display_size();
             new_record.set_desc_unsigned_field(col_type);
 
             // the name of DuckDB's system catalog

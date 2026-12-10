@@ -21,8 +21,11 @@ use crate::widechar;
 // The widest DECIMAL that is stored as a 64-bit integer.
 const MAX_WIDTH_INT64: i32 = 18;
 
-const PARAM_SUCCESS: SQLRETURN = SQL_PARAM_SUCCESS as SQLRETURN;
-const PARAM_ERROR: SQLRETURN = SQL_PARAM_ERROR as SQLRETURN;
+enum ParamRead {
+    Set,
+    NeedData,
+    Failed,
+}
 
 pub(crate) struct ParameterDescriptor {
     /// The APD (application) and IPD (implementation) descriptors.
@@ -362,26 +365,28 @@ pub(crate) fn get_param_values(stmt: &mut OdbcHandleStmt) -> SQLRETURN {
     };
     set_status(SQL_PARAM_SUCCESS);
     for rec_idx in 0..stmt.param_desc.descs.imp().records.len() {
-        let ret = set_value(stmt, rec_idx);
-        if ret == SQL_NEED_DATA {
-            set_status(SQL_NEED_DATA as SQLUSMALLINT);
-            return SQL_NEED_DATA;
-        }
-        if ret != PARAM_SUCCESS {
-            stmt.set_diag(
-                SQL_SUCCESS_WITH_INFO,
-                "GetParamValues",
-                "Failed to set parameter value",
-                SqlState::ST_01000,
-            );
-            if status_ptr.is_null() {
-                return SQL_ERROR;
+        match set_value(stmt, rec_idx) {
+            ParamRead::Set => {}
+            ParamRead::NeedData => {
+                set_status(SQL_NEED_DATA as SQLUSMALLINT);
+                return SQL_NEED_DATA;
             }
-            // the parameter set is reported as failed and not executed; the values are kept in parameter order
-            set_status(SQL_PARAM_ERROR);
-            stmt.param_desc.skip_paramset = true;
-            if let Ok(null) = create_null(stmt.dbc().connection()) {
-                stmt.param_desc.set_value(null, rec_idx);
+            ParamRead::Failed => {
+                stmt.set_diag(
+                    SQL_SUCCESS_WITH_INFO,
+                    "GetParamValues",
+                    "Failed to set parameter value",
+                    SqlState::ST_01000,
+                );
+                if status_ptr.is_null() {
+                    return SQL_ERROR;
+                }
+                // the parameter set is reported as failed and not executed; the values are kept in parameter order
+                set_status(SQL_PARAM_ERROR);
+                stmt.param_desc.skip_paramset = true;
+                if let Ok(null) = create_null(stmt.dbc().connection()) {
+                    stmt.param_desc.set_value(null, rec_idx);
+                }
             }
         }
     }
@@ -390,9 +395,9 @@ pub(crate) fn get_param_values(stmt: &mut OdbcHandleStmt) -> SQLRETURN {
     stmt.param_desc.set_param_index()
 }
 
-fn set_value(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> SQLRETURN {
+fn set_value(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> ParamRead {
     match set_value_internal(stmt, rec_idx) {
-        Ok(ret) => ret,
+        Ok(read) => read,
         Err(error) => {
             stmt.set_diag(
                 SQL_SUCCESS_WITH_INFO,
@@ -400,7 +405,7 @@ fn set_value(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> SQLRETURN {
                 &error.raw_message(),
                 SqlState::ST_22018,
             );
-            PARAM_ERROR
+            ParamRead::Failed
         }
     }
 }
@@ -434,10 +439,10 @@ impl ParamSource {
     }
 }
 
-fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<SQLRETURN> {
+fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<ParamRead> {
     let param_desc = &stmt.param_desc;
     let Some(apd_record) = param_desc.descs.cur_app().records.get(rec_idx) else {
-        return Ok(SQL_ERROR);
+        return Ok(ParamRead::Failed);
     };
     let ipd_record = &param_desc.descs.imp().records[rec_idx];
     let sql_data_ptr = param_desc.get_sql_desc_data_ptr(apd_record);
@@ -471,20 +476,20 @@ fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<S
     };
 
     if sql_data_ptr.is_null() && sql_ind_ptr.is_null() {
-        return Ok(SQL_ERROR);
+        return Ok(ParamRead::Failed);
     }
     // SAFETY: the application keeps its bound indicators readable.
     if sql_data_ptr.is_null() || sql_ind_ptr.is_null() || unsafe { src.ind() } == SQL_NULL_DATA {
         let null = create_null(stmt.dbc().connection())?;
         stmt.param_desc.set_value(null, rec_idx);
-        return Ok(SQL_SUCCESS);
+        return Ok(ParamRead::Set);
     }
     // SAFETY: as above.
     let ind = unsafe { src.ind() };
     if ind == SQL_DATA_AT_EXEC
         || ind as SQLULEN == SQL_LEN_DATA_AT_EXEC(column_size as SQLLEN) as SQLULEN
     {
-        return Ok(SQL_NEED_DATA);
+        return Ok(ParamRead::NeedData);
     }
 
     // Power BI and .NET bind string buffers to non-string SQL types ("42.00" for a DECIMAL): DuckDB casts the text.
@@ -495,7 +500,7 @@ fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<S
         && !text_c_type
         && validate_numeric(stmt, precision, scale) == SQL_ERROR
     {
-        return Ok(SQL_ERROR);
+        return Ok(ParamRead::Failed);
     }
     let conn = stmt.dbc().connection();
     // SAFETY: the application's bound buffers hold the parameter sets of the bound C types.
@@ -514,13 +519,13 @@ fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<S
                 SQL_NUMERIC => read_numeric_param(conn, &src, precision, scale)?,
                 _ => match read_fixed_param(conn, &src, sql_type, c_type)? {
                     Some(value) => value,
-                    None => return Ok(PARAM_ERROR),
+                    None => return Ok(ParamRead::Failed),
                 },
             }
         }
     };
     stmt.param_desc.set_value(value, rec_idx);
-    Ok(PARAM_SUCCESS)
+    Ok(ParamRead::Set)
 }
 
 // An SQL_NTS indicator is replaced by the length in bytes.

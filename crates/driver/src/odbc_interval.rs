@@ -181,12 +181,9 @@ pub(crate) fn set_minute_to_second(
     split_seconds(interval_struct);
 }
 
-pub(crate) fn is_interval_type(value_type: SQLSMALLINT) -> bool {
-    get_interval_code(value_type) != SQL_ERROR
-}
-
-pub(crate) fn get_interval_code(value_type: SQLSMALLINT) -> SQLSMALLINT {
-    match value_type {
+/// The datetime interval code of an interval type, `None` for any other type.
+pub(crate) fn interval_code(value_type: SQLSMALLINT) -> Option<SQLSMALLINT> {
+    Some(match value_type {
         SQL_C_INTERVAL_YEAR => SQL_CODE_YEAR,
         SQL_C_INTERVAL_MONTH => SQL_CODE_MONTH,
         SQL_C_INTERVAL_DAY => SQL_CODE_DAY,
@@ -200,6 +197,6 @@ pub(crate) fn get_interval_code(value_type: SQLSMALLINT) -> SQLSMALLINT {
         SQL_C_INTERVAL_HOUR_TO_MINUTE => SQL_CODE_HOUR_TO_MINUTE,
         SQL_C_INTERVAL_HOUR_TO_SECOND => SQL_CODE_HOUR_TO_SECOND,
         SQL_C_INTERVAL_MINUTE_TO_SECOND => SQL_CODE_MINUTE_TO_SECOND,
-        _ => SQL_ERROR,
-    }
+        _ => return None,
+    })
 }

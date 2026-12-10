@@ -151,7 +151,7 @@ fn run_query_with_stmt(dbc: &mut OdbcHandleDbc, query: &str) -> SQLRETURN {
                 // the message as it fits the 1024 bytes buffer of SQLGetDiagRec
                 let text = record.sql_diag_message_text.as_bytes();
                 let text = String::from_utf8_lossy(&text[..text.len().min(1023)]).into_owned();
-                format!("{}: {}", record.sql_diag_sqlstate, text)
+                format!("{}: {}", record.sql_diag_sqlstate.code(), text)
             }
             None => "N/A".to_owned(),
         };

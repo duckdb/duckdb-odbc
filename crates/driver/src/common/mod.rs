@@ -260,8 +260,10 @@ impl Default for OdbcType {
     }
 }
 
-impl OdbcType {
-    pub(crate) fn new(logical_type: &LogicalType) -> OdbcResult<Self> {
+impl TryFrom<&LogicalType> for OdbcType {
+    type Error = OdbcError;
+
+    fn try_from(logical_type: &LogicalType) -> OdbcResult<Self> {
         let id = logical_type.id()?;
         let (decimal_width, decimal_scale) = if id == LogicalTypeID::Decimal {
             let signature = DecimalSignature::from_logical_type(logical_type)?;
@@ -278,7 +280,9 @@ impl OdbcType {
             physical_type_name,
         })
     }
+}
 
+impl OdbcType {
     pub(crate) fn is_unsigned(&self) -> bool {
         matches!(
             self.id,

@@ -102,10 +102,10 @@ impl Default for DescRecord {
 }
 
 impl DescRecord {
-    /// Sets the type fields from the first row of the type table for `sql_type`; `SQL_ERROR` when there is none.
-    pub(crate) fn set_sql_desc_type(&mut self, sql_type: SQLSMALLINT) -> SQLRETURN {
+    /// Sets the type fields from the first row of the type table for `sql_type`; false when there is none.
+    pub(crate) fn set_sql_desc_type(&mut self, sql_type: SQLSMALLINT) -> bool {
         let Some(type_info) = api_info::find_data_type(sql_type).into_iter().next() else {
-            return SQL_ERROR;
+            return false;
         };
         // for consistency check set all other fields according to the first returned OdbcTypeInfo
         self.set_sql_data_type(type_info.sql_data_type);
@@ -132,21 +132,16 @@ impl DescRecord {
             type_info.num_prec_radix
         };
         self.sql_desc_unsigned = type_info.unsigned_attribute;
-        SQL_SUCCESS
+        true
     }
 
-    pub(crate) fn set_sql_data_type(&mut self, sql_type: SQLSMALLINT) -> SQLRETURN {
+    pub(crate) fn set_sql_data_type(&mut self, sql_type: SQLSMALLINT) {
         self.sql_desc_type = sql_type;
         self.sql_desc_concise_type = sql_type;
-        if odbc_interval::is_interval_type(sql_type) {
+        if let Some(interval_code) = odbc_interval::interval_code(sql_type) {
             self.sql_desc_type = SQL_INTERVAL;
-            let interval_code = odbc_interval::get_interval_code(sql_type);
-            if interval_code == SQL_ERROR {
-                return SQL_ERROR;
-            }
             self.sql_desc_datetime_interval_code = interval_code;
         }
-        SQL_SUCCESS
     }
 
     /// TRUE for an unsigned column and for a non-numeric one, whose type table row has no UNSIGNED_ATTRIBUTE.
@@ -401,7 +396,7 @@ impl OdbcHandleDesc {
             SQL_DESC_DATA_PTR => record.sql_desc_data_ptr = value_ptr,
             SQL_DESC_DATETIME_INTERVAL_CODE => {
                 let sql_type = record.sql_desc_type;
-                if record.set_sql_desc_type(sql_type) != SQL_SUCCESS {
+                if !record.set_sql_desc_type(sql_type) {
                     return self.set_field_error(
                         "Inconsistent descriptor information.",
                         SqlState::ST_HY021,
@@ -431,7 +426,7 @@ impl OdbcHandleDesc {
             SQL_DESC_PRECISION => record.sql_desc_precision = small_int_value(value_ptr),
             SQL_DESC_SCALE => record.sql_desc_scale = small_int_value(value_ptr),
             SQL_DESC_TYPE => {
-                if record.set_sql_desc_type(small_int_value(value_ptr)) != SQL_SUCCESS {
+                if !record.set_sql_desc_type(small_int_value(value_ptr)) {
                     return self.set_field_error(
                         "Inconsistent descriptor information.",
                         SqlState::ST_HY021,
