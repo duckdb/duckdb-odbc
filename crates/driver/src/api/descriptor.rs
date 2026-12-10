@@ -8,13 +8,7 @@ use crate::handle_functions::{
     convert_descriptor, set_diagnostic_record, try_handle, typed_handle_ptr,
 };
 use crate::handles::OdbcHandleType;
-use crate::odbc_utils::{store, write_if_not_null, write_string_utf8, write_string_utf16};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CharType {
-    Narrow,
-    Wide,
-}
+use crate::odbc_utils::{CharType, store, write_if_not_null, write_text};
 
 // Written as the C type SQLGetDescField specifies for the field.
 enum DescValue {
@@ -48,21 +42,12 @@ unsafe fn write_string_desc(
     }
     // SAFETY: the application passes a buffer of buffer_length bytes, or null.
     let (written, len) = unsafe {
-        match char_type {
-            CharType::Narrow => (
-                write_string_utf8(
-                    s.as_bytes(),
-                    character_attribute_ptr.cast(),
-                    buffer_length as usize,
-                ),
-                s.len(),
-            ),
-            CharType::Wide => {
-                let (written, utf16) =
-                    write_string_utf16(s, character_attribute_ptr.cast(), buffer_length as usize);
-                (written, utf16.len())
-            }
-        }
+        write_text(
+            s,
+            char_type,
+            character_attribute_ptr,
+            buffer_length as usize,
+        )
     };
     write_length(len);
     if !character_attribute_ptr.is_null() && written < len {
@@ -97,14 +82,11 @@ unsafe fn get_desc_field_internal(
     let desc = try_handle!(unsafe { convert_descriptor(descriptor_handle) });
 
     if api_info::is_numeric_descriptor_field(field_identifier) && value_ptr.is_null() {
-        let dsn = desc.data_source_name();
-        return set_diagnostic_record(
-            desc,
+        return desc.set_diag(
             SQL_ERROR,
             "SQLGetDescField",
             "Invalid null value pointer for descriptor numeric field",
             SqlState::ST_HY009,
-            &dsn,
         );
     }
 
@@ -133,14 +115,11 @@ unsafe fn get_desc_field_internal(
         None => {
             let rec_count = desc.records.len();
             if rec_number <= 0 || rec_number as usize > rec_count {
-                let dsn = desc.data_source_name();
-                return set_diagnostic_record(
-                    desc,
+                return desc.set_diag(
                     SQL_ERROR,
                     "SQLGetDescField",
                     "Invalid descriptor index",
                     SqlState::ST_07009,
-                    &dsn,
                 );
             }
             let rec = &desc.records[(rec_number - 1) as usize];
@@ -441,25 +420,19 @@ unsafe fn set_desc_rec_internal(
     indicator_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
     if desc.is_ird() {
-        let dsn = desc.data_source_name();
-        return set_diagnostic_record(
-            desc,
+        return desc.set_diag(
             SQL_ERROR,
             "SQLSetDescRec",
             "Cannot modify an implementation row descriptor",
             SqlState::ST_HY016,
-            &dsn,
         );
     }
     if rec_number <= 0 {
-        let dsn = desc.data_source_name();
-        return set_diagnostic_record(
-            desc,
+        return desc.set_diag(
             SQL_ERROR,
             "SQLSetDescRec",
             "Invalid descriptor index",
             SqlState::ST_07009,
-            &dsn,
         );
     }
     if rec_number > desc.header.sql_desc_count {
@@ -543,26 +516,20 @@ unsafe fn copy_desc_internal(
 
         if (*target).is_ird() {
             let target = &mut *target;
-            let dsn = target.data_source_name();
-            return set_diagnostic_record(
-                target,
+            return target.set_diag(
                 SQL_ERROR,
                 "SQLCopyDesc",
                 "Cannot modify an implementation row descriptor.",
                 SqlState::ST_HY016,
-                &dsn,
             );
         }
         if (*source).is_ird() && !(*(*source).stmt).is_prepared() {
             let source = &mut *source;
-            let dsn = source.data_source_name();
-            return set_diagnostic_record(
-                source,
+            return source.set_diag(
                 SQL_ERROR,
                 "SQLCopyDesc",
                 "Associated statement is not prepared.",
                 SqlState::ST_HY007,
-                &dsn,
             );
         }
         if source != target {

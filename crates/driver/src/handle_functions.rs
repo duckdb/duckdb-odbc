@@ -20,7 +20,7 @@ pub(crate) fn set_diagnostic_record<H: AsOdbcHandle + ?Sized>(
 ) -> SQLRETURN {
     let mut diag_rec = DiagRecord::new(msg, sqlstate, server_name);
     OdbcDiagnostic::format_diagnostic_message(&mut diag_rec, server_name, component);
-    handle.base().odbc_diagnostic.add_diag_record(diag_rec);
+    handle.base().odbc_diagnostic.diag_records.push(diag_rec);
     ret
 }
 

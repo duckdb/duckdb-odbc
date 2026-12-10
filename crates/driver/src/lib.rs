@@ -20,7 +20,6 @@ mod odbc_fetch;
 mod odbc_interval;
 mod odbc_utils;
 mod parameter_descriptor;
-mod row_descriptor;
 mod sha256;
 mod statement_functions;
 mod widechar;

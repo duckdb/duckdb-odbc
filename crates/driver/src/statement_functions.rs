@@ -2,7 +2,7 @@
 //! SQLExecute, SQLBindParameter, SQLFetch and the conversions of SQLGetData.
 
 use duckdb_neo::{
-    ToValue,
+    FromValue, ToValue,
     logical_type::LogicalTypeID,
     query_result::QueryResult,
     statement::Statement,
@@ -17,23 +17,20 @@ use odbc_defs::*;
 use crate::api_info;
 use crate::common::temporal::{date, time, timestamp};
 use crate::common::{
-    OdbcResult, OdbcType, create_type, create_varchar, type_id_to_string, utf8_text,
-    value_to_string,
+    OdbcResult, OdbcType, cast_to, create_varchar, type_id_to_string, utf8_text, value_to_string,
 };
 use crate::diagnostic::SqlState;
-use crate::handle_functions::convert_hstmt;
-use crate::handles::{OdbcHandle, OdbcHandleStmt, OdbcHandleType, OdbcPreparedStatement};
+use crate::handle_functions::{convert_hstmt, try_handle, typed_handle_ptr};
+use crate::handles::{OdbcHandleStmt, OdbcHandleType, OdbcPreparedStatement};
 use crate::neo_ext;
 use crate::odbc_fetch;
 use crate::odbc_interval;
-use crate::odbc_utils;
+use crate::odbc_utils::{self, MAX_NUMERIC_STRUCT_PRECISION};
 use crate::parameter_descriptor;
 
 pub(crate) fn prepare_query(hstmt: &mut OdbcHandleStmt) {
     hstmt.stmt = None;
-    hstmt.has_result = false;
-    hstmt.result_error.clear();
-    hstmt.odbc_fetcher.clear_chunks();
+    hstmt.clear_result();
 }
 
 /// Prepares a parsed statement: for repeated execution (SQLPrepare), learning its parameter and result types, or to
@@ -150,7 +147,7 @@ pub(crate) fn finalize_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
     } else {
         hstmt.fill_ird(&[], &[]);
     }
-    let count = hstmt.row_desc.ird().get_record_count();
+    let count = hstmt.row_desc.imp().records.len();
     hstmt.bound_cols.resize_with(count, Default::default);
     ret
 }
@@ -194,7 +191,7 @@ pub(crate) fn batch_execute_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
         hstmt.fill_ird(&types, &names);
         hstmt.result_types = types;
         hstmt.result_names = names;
-        let count = hstmt.row_desc.ird().get_record_count();
+        let count = hstmt.row_desc.imp().records.len();
         hstmt.bound_cols.resize_with(count, Default::default);
     }
     ret
@@ -251,9 +248,7 @@ fn run_statement(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
 
 /// Executes the statement once, with the next parameter set.
 pub(crate) fn single_execute_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
-    hstmt.has_result = false;
-    hstmt.result_error.clear();
-    hstmt.odbc_fetcher.clear_chunks();
+    hstmt.clear_result();
 
     hstmt.open = false;
     // SAFETY: the application keeps SQL_ATTR_ROWS_FETCHED_PTR writable.
@@ -340,10 +335,6 @@ fn throw_invalid_cast(
     Ok(hstmt.set_diag(SQL_ERROR, component, &msg, SqlState::ST_22007))
 }
 
-// SQL_NUMERIC_STRUCT holds the unscaled value in SQL_MAX_NUMERIC_LEN (16) bytes, which ODBC defines as a precision of
-// at most 38 digits.
-const MAX_NUMERIC_STRUCT_PRECISION: usize = 38;
-
 // A value of a DECIMAL wider than 38 digits, exact at the largest scale up to the column's that fits 38 digits (only
 // trailing zeros of the fraction are dropped); 22003 when it needs more digits, it is never rounded.
 fn get_wide_decimal_as_numeric(
@@ -357,6 +348,7 @@ fn get_wide_decimal_as_numeric(
     // the text of a DECIMAL is its digits, with a sign when negative and a decimal point when the scale is not zero
     let text = value_to_string(conn, val)?;
 
+    let max_digits = usize::from(MAX_NUMERIC_STRUCT_PRECISION);
     let mut negative = false;
     let mut digits = String::new();
     for c in text.chars() {
@@ -366,14 +358,14 @@ fn get_wide_decimal_as_numeric(
             digits.push(c);
         }
     }
-    while (digits.len() > MAX_NUMERIC_STRUCT_PRECISION || scale > MAX_NUMERIC_STRUCT_PRECISION)
+    while (digits.len() > max_digits || scale > max_digits)
         && scale > 0
         && (digits.is_empty() || digits.ends_with('0'))
     {
         digits.pop();
         scale -= 1;
     }
-    if digits.len() > MAX_NUMERIC_STRUCT_PRECISION || scale > MAX_NUMERIC_STRUCT_PRECISION {
+    if digits.len() > max_digits || scale > max_digits {
         let msg = format!(
             "Numeric value out of range: the {} value does not fit the 38 digits of SQL_NUMERIC_STRUCT, fetch it as \
              SQL_C_CHAR instead",
@@ -392,30 +384,14 @@ fn get_wide_decimal_as_numeric(
             carry = cur >> 8;
         }
     }
-    numeric.precision = MAX_NUMERIC_STRUCT_PRECISION as SQLCHAR;
+    numeric.precision = MAX_NUMERIC_STRUCT_PRECISION;
     numeric.scale = scale as SQLSCHAR;
     numeric.sign = if negative { 0 } else { 1 };
     Ok(SQL_SUCCESS)
 }
 
-trait InternalValue: Sized + Default {
-    fn read(value: &Value) -> OdbcResult<Option<Self>>;
-}
-
-macro_rules! internal_value {
-    ($($t:ty),*) => {
-        $(impl InternalValue for $t {
-            fn read(value: &Value) -> OdbcResult<Option<Self>> {
-                Ok(value.get::<$t>()?)
-            }
-        })*
-    };
-}
-
-internal_value!(i8, u8, i16, u16, i32, u32, i64, u64, f32, f64);
-
 // Safety: `target_value_ptr` must be valid for writing a `T`, `str_len_or_ind_ptr` null or writable.
-unsafe fn get_internal_value<T: InternalValue>(
+unsafe fn get_internal_value<T: FromValue + Default>(
     hstmt: &mut OdbcHandleStmt,
     val: &Value,
     type_id: LogicalTypeID,
@@ -425,9 +401,7 @@ unsafe fn get_internal_value<T: InternalValue>(
     // When the driver returns fixed-length data, such as an integer or a date structure, the driver ignores
     // BufferLength (see SQLBindCol in the ODBC docs).
     let conn = hstmt.dbc().connection();
-    let casted = create_type(conn, type_id)
-        .and_then(|target_type| Ok(val.cast(conn, &target_type)?))
-        .and_then(|casted| T::read(&casted));
+    let casted = cast_to(conn, val, type_id).and_then(|casted| Ok(casted.get::<T>()?));
     match casted {
         Ok(casted) => {
             // SAFETY: forwarded from the caller.
@@ -477,7 +451,7 @@ fn cast_string_value(
     type_id: LogicalTypeID,
 ) -> Option<Value> {
     let conn = hstmt.dbc().connection();
-    match create_type(conn, type_id).and_then(|target_type| Ok(val.cast(conn, &target_type)?)) {
+    match cast_to(conn, val, type_id) {
         Ok(value) => Some(value),
         Err(error) => {
             hstmt.set_diag(
@@ -695,7 +669,7 @@ unsafe fn get_data_internal(
             SqlState::ST_24000,
         ));
     }
-    if col_idx >= hstmt.row_desc.ird().get_record_count() {
+    if col_idx >= hstmt.row_desc.imp().records.len() {
         return Ok(hstmt.set_diag(
             SQL_ERROR,
             "SQLGetData",
@@ -867,7 +841,7 @@ unsafe fn get_numeric(hstmt: &mut OdbcHandleStmt, data: &GetDataTarget) -> OdbcR
     // SAFETY: the caller guarantees a buffer for a SQL_NUMERIC_STRUCT.
     unsafe {
         write_struct::<SQL_NUMERIC_STRUCT>(data.target, |numeric| {
-            if width as usize > MAX_NUMERIC_STRUCT_PRECISION {
+            if width > u32::from(MAX_NUMERIC_STRUCT_PRECISION) {
                 // a DECIMAL wider than SQL_NUMERIC_STRUCT: exact when the value fits the struct
                 match get_wide_decimal_as_numeric(hstmt, val, numeric) {
                     Ok(r) => ret = r,
@@ -1208,7 +1182,7 @@ pub(crate) fn bind_parameter_stmt(
     }
     let param_idx = usize::from(parameter_number - 1);
 
-    let ipd_record = hstmt.param_desc.ipd_mut().get_desc_record(param_idx);
+    let ipd_record = hstmt.param_desc.descs.imp_mut().get_desc_record(param_idx);
     ipd_record.sql_desc_parameter_type = input_output_type;
     ipd_record.sql_desc_length = column_size;
     // the precision field is a SQLSMALLINT: a column size that does not fit, such as the width of a wide DECIMAL,
@@ -1217,7 +1191,7 @@ pub(crate) fn bind_parameter_stmt(
     ipd_record.sql_desc_scale = decimal_digits;
     let ipd_ret = ipd_record.set_sql_data_type(parameter_type);
 
-    let apd_record = hstmt.param_desc.apd_mut().get_desc_record(param_idx);
+    let apd_record = hstmt.param_desc.descs.app_mut().get_desc_record(param_idx);
     if ipd_ret == SQL_ERROR || apd_record.set_sql_data_type(value_type) == SQL_ERROR {
         return hstmt.set_diag(
             SQL_ERROR,
@@ -1239,13 +1213,9 @@ pub(crate) fn bind_parameter_stmt(
 /// # Safety
 /// `handle` must be null or point to readable memory of at least the size of a handle header.
 pub(crate) unsafe fn cancel_stmt(handle: SQLHANDLE) -> SQLRETURN {
-    if handle.is_null()
-        // SAFETY: guaranteed by the caller.
-        || unsafe { OdbcHandle::live_type(handle.cast()) } != Some(OdbcHandleType::Stmt)
-    {
-        return SQL_INVALID_HANDLE;
-    }
-    let stmt = handle.cast::<OdbcHandleStmt>();
+    // SAFETY: guaranteed by the caller.
+    let stmt =
+        try_handle!(unsafe { typed_handle_ptr::<OdbcHandleStmt>(handle, OdbcHandleType::Stmt) });
     // SAFETY: a live statement handle; its connection handle outlives it, and the interrupt handle is Sync.
     unsafe {
         let dbc = std::ptr::addr_of!((*stmt).dbc).read();

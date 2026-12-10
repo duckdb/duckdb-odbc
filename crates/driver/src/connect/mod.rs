@@ -23,6 +23,14 @@ use crate::diagnostic::SqlState;
 use crate::handle_functions::set_diagnostic_record;
 use crate::handles::OdbcHandleDbc;
 
+// The options of the driver itself, which are not DuckDB settings.
+const ODBC_OPTIONS: [&str; 4] = [
+    "database",
+    "dsn",
+    session_init::SQL_FILE_OPTION,
+    session_init::SQL_FILE_SHA256_OPTION,
+];
+
 const ROW_DEL: char = ';';
 const KEY_VAL_DEL: char = '=';
 
@@ -65,15 +73,9 @@ fn get_duckdb_options() -> OdbcResult<&'static BTreeMap<String, OptionInfo>> {
         let name = option.canonical_name()?;
         let global = option.supports_scope(SettingScope::Global)?;
         let aliases = option.aliases()?;
-        options
-            .entry(string_util::lower(&name))
-            .or_insert(OptionInfo {
-                name: name.clone(),
-                global,
-            });
-        for alias in aliases {
+        for key in std::iter::once(&name).chain(&aliases) {
             options
-                .entry(string_util::lower(&alias))
+                .entry(key.to_ascii_lowercase())
                 .or_insert(OptionInfo {
                     name: name.clone(),
                     global,
@@ -163,13 +165,7 @@ impl<'a> Connect<'a> {
             .keys()
             .map(|name| (name.clone(), false))
             .collect();
-        // the ODBC-local options
-        for name in [
-            "database",
-            "dsn",
-            session_init::SQL_FILE_OPTION,
-            session_init::SQL_FILE_SHA256_OPTION,
-        ] {
+        for name in ODBC_OPTIONS {
             seen_config_options.insert(name.to_owned(), false);
         }
         Ok(Connect {
@@ -221,7 +217,7 @@ impl<'a> Connect<'a> {
             // an equal '=' char must be present (syntax error)
             return self.set_diag(SQL_ERROR, "Invalid connection string", SqlState::ST_HY000);
         };
-        let key_candidate = string_util::trim_string(&string_util::lower(&row[..val_pos]));
+        let key_candidate = string_util::trim_string(&row[..val_pos].to_ascii_lowercase());
         // keys that can be ignored
         if IGNORE_KEYS.contains(&key_candidate.as_str()) {
             return SQL_SUCCESS;
@@ -381,14 +377,8 @@ impl<'a> Connect<'a> {
         let session_init_sql_file_sha256 =
             self.get_option_from_config_map(session_init::SQL_FILE_SHA256_OPTION, "");
 
-        // the ODBC-local options, and 'enable_external_access', which is handled separately
-        for name in [
-            "database",
-            "dsn",
-            session_init::SQL_FILE_OPTION,
-            session_init::SQL_FILE_SHA256_OPTION,
-            "enable_external_access",
-        ] {
+        // 'enable_external_access' is handled separately
+        for name in ODBC_OPTIONS.into_iter().chain(["enable_external_access"]) {
             self.config_map.remove(name);
         }
 
@@ -408,7 +398,7 @@ impl<'a> Connect<'a> {
             let mut startup_options = vec![("duckdb_api".to_owned(), "odbc".to_owned())];
             let mut runtime_options: Vec<(String, String)> = Vec::new();
             for (key, value) in &self.config_map {
-                let entry = duckdb_options.get(&string_util::lower(key));
+                let entry = duckdb_options.get(&key.to_ascii_lowercase());
                 let name = entry.map_or_else(|| key.clone(), |entry| entry.name.clone());
                 if entry.is_some_and(|entry| !entry.global) {
                     session_options.push((name, value.clone()));
@@ -420,7 +410,7 @@ impl<'a> Connect<'a> {
             }
             let mut disable_external_access = false;
             if !enable_external_access.is_empty() {
-                let value = string_util::lower(&string_util::trim_string(&enable_external_access));
+                let value = string_util::trim_string(&enable_external_access).to_ascii_lowercase();
                 if matches!(value.as_str(), "false" | "0" | "f" | "off" | "no" | "n") {
                     // set last: it forbids changing 'allowed_paths' and 'allowed_directories'
                     disable_external_access = true;

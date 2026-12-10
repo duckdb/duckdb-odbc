@@ -4,13 +4,7 @@ use crate::diagnostic::OdbcDiagnostic;
 use crate::entry::guarded_on;
 use crate::handle_functions::{convert_handle, try_handle};
 use crate::handles::{OdbcHandle, OdbcHandleType};
-use crate::odbc_utils::{store, write_if_not_null, write_string_utf8, write_string_utf16};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CharType {
-    Narrow,
-    Wide,
-}
+use crate::odbc_utils::{CharType, store, write_if_not_null, write_string_utf8, write_text};
 
 // `string_length` gets the length in characters; SQL_SUCCESS_WITH_INFO when truncated.
 unsafe fn write_string_diag(
@@ -25,21 +19,12 @@ unsafe fn write_string_diag(
     }
     // SAFETY: the application passes a buffer of buffer_length bytes, or null, and a writable length or null.
     unsafe {
-        let (written, len) = match char_type {
-            CharType::Narrow => (
-                write_string_utf8(
-                    s.as_bytes(),
-                    character_attribute_ptr.cast(),
-                    buffer_length as usize,
-                ),
-                s.len(),
-            ),
-            CharType::Wide => {
-                let (written, utf16) =
-                    write_string_utf16(s, character_attribute_ptr.cast(), buffer_length as usize);
-                (written, utf16.len())
-            }
-        };
+        let (written, len) = write_text(
+            s,
+            char_type,
+            character_attribute_ptr,
+            buffer_length as usize,
+        );
         write_if_not_null(string_length, len as SQLSMALLINT);
         if !character_attribute_ptr.is_null() && written < len {
             return SQL_SUCCESS_WITH_INFO;
@@ -106,7 +91,7 @@ unsafe fn get_diag_field_internal(
                 return SQL_ERROR;
             }
             SQL_DIAG_NUMBER => {
-                store(diag_info_ptr, diagnostic.get_total_records() as SQLINTEGER);
+                store(diag_info_ptr, diagnostic.diag_records.len() as SQLINTEGER);
                 return SQL_SUCCESS;
             }
             SQL_DIAG_RETURNCODE => {
@@ -321,7 +306,7 @@ unsafe fn get_diag_rec_internal(
             return SQL_SUCCESS;
         }
         let diagnostic = &hdl.odbc_diagnostic;
-        if rec_number as usize > diagnostic.get_total_records() {
+        if rec_number as usize > diagnostic.diag_records.len() {
             return SQL_NO_DATA;
         }
         let diag_record = &diagnostic.diag_records[rec_number as usize - 1];

@@ -12,7 +12,7 @@ use odbc_defs::*;
 use crate::api_info;
 use crate::common::OdbcResult;
 use crate::diagnostic::SqlState;
-use crate::handles::OdbcHandleStmt;
+use crate::handles::{OdbcBoundCol, OdbcHandleStmt};
 use crate::statement_functions;
 
 const SINGLE_VALUE_FETCH: SQLULEN = 1;
@@ -253,7 +253,7 @@ pub(crate) fn dummy_fetch(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
     if hstmt.retrieve_data != SQL_RD_OFF {
         return SQL_NEED_DATA;
     }
-    let array_size = hstmt.row_desc.ard().header.sql_desc_array_size;
+    let array_size = hstmt.row_desc.app().header.sql_desc_array_size;
     let fetcher = &hstmt.odbc_fetcher;
     let mut row_set_size = array_size as SQLLEN;
     if fetcher.chunk_row as SQLLEN + row_set_size > fetcher.row_count {
@@ -262,7 +262,7 @@ pub(crate) fn dummy_fetch(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
     if row_set_size <= 0 {
         return SQL_NO_DATA;
     }
-    let status_ptr = hstmt.row_desc.ird().header.sql_desc_array_status_ptr;
+    let status_ptr = hstmt.row_desc.imp().header.sql_desc_array_status_ptr;
     if !status_ptr.is_null() {
         // SAFETY: the application keeps SQL_ATTR_ROW_STATUS_PTR valid for the rowset size.
         unsafe {
@@ -280,7 +280,7 @@ pub(crate) fn dummy_fetch(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
 }
 
 fn set_row_status(hstmt: &mut OdbcHandleStmt, row_idx: usize, status: SQLUSMALLINT) {
-    let status_ptr = hstmt.row_desc.ird().header.sql_desc_array_status_ptr;
+    let status_ptr = hstmt.row_desc.imp().header.sql_desc_array_status_ptr;
     if !status_ptr.is_null() {
         // SAFETY: the application keeps SQL_ATTR_ROW_STATUS_PTR valid for the rowset size.
         unsafe { *status_ptr.add(row_idx) = status };
@@ -303,7 +303,7 @@ fn scroll_rowset_begin(
     fetch_offset: SQLLEN,
     new_rowset_begin: &mut i64,
 ) -> SQLRETURN {
-    let rowset_size = hstmt.row_desc.ard().header.sql_desc_array_size as i64;
+    let rowset_size = hstmt.row_desc.app().header.sql_desc_array_size as i64;
     let fetcher = &mut hstmt.odbc_fetcher;
     match fetch_orientation {
         SQL_FETCH_NEXT => {
@@ -427,7 +427,7 @@ pub(crate) fn fetch(
         return fetch_ret;
     }
 
-    let rowset_size = hstmt.row_desc.ard().header.sql_desc_array_size;
+    let rowset_size = hstmt.row_desc.app().header.sql_desc_array_size;
     hstmt.odbc_fetcher.rowset_begin = new_rowset_begin;
     hstmt.odbc_fetcher.last_rowset_size = rowset_size;
 
@@ -445,7 +445,7 @@ pub(crate) fn fetch(
         hstmt.odbc_fetcher.set_current_row(row);
 
         let row_ret =
-            if hstmt.row_desc.ard().header.sql_desc_bind_type == SQL_BIND_BY_COLUMN as SQLINTEGER {
+            if hstmt.row_desc.app().header.sql_desc_bind_type == SQL_BIND_BY_COLUMN as SQLINTEGER {
                 column_wise(hstmt, rowset_idx)
             } else {
                 // the bind type is the length of a row of the application's row-wise buffer
@@ -481,7 +481,7 @@ fn column_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
         let mut target_val_addr = bound_col.ptr;
         let mut target_len_addr = bound_col.strlen_or_ind;
 
-        if hstmt.row_desc.ard().header.sql_desc_array_size != SINGLE_VALUE_FETCH {
+        if hstmt.row_desc.app().header.sql_desc_array_size != SINGLE_VALUE_FETCH {
             // the application's buffers hold ONE rowset: index them by the row's position in the rowset
             let mut pointer_size = api_info::pointer_size_of(bound_col.target_type);
             if pointer_size < 0 {
@@ -497,27 +497,21 @@ fn column_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
             }
         }
 
-        // SAFETY: the application keeps the bound buffers valid for the rowset.
-        ret = unsafe {
-            statement_functions::get_data_stmt_result(
-                hstmt,
-                (col_idx + 1) as SQLUSMALLINT,
-                bound_col.target_type,
-                target_val_addr,
-                bound_col.len,
-                target_len_addr,
-            )
-        };
-        if !SQL_SUCCEEDED(ret) {
-            set_row_status(hstmt, rowset_idx, SQL_ROW_ERROR);
-        }
+        ret = fill_bound_column(
+            hstmt,
+            rowset_idx,
+            col_idx,
+            &bound_col,
+            target_val_addr,
+            target_len_addr,
+        );
     }
     ret
 }
 
 fn row_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
     let mut ret = SQL_SUCCESS;
-    let row_size = hstmt.row_desc.ard().header.sql_desc_bind_type as SQLULEN;
+    let row_size = hstmt.row_desc.app().header.sql_desc_bind_type as SQLULEN;
     set_row_status(hstmt, rowset_idx, SQL_ROW_SUCCESS);
     // the application's buffers hold ONE rowset: index them by the row's position in the rowset
     let row_offset = row_size.wrapping_mul(rowset_idx);
@@ -538,20 +532,39 @@ fn row_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
                 .wrapping_add(row_offset)
                 .cast()
         };
-        // SAFETY: the application keeps the bound buffers valid for the rowset.
-        ret = unsafe {
-            statement_functions::get_data_stmt_result(
-                hstmt,
-                (col_idx + 1) as SQLUSMALLINT,
-                bound_col.target_type,
-                target_val_addr,
-                bound_col.len,
-                target_len_addr,
-            )
-        };
-        if !SQL_SUCCEEDED(ret) {
-            set_row_status(hstmt, rowset_idx, SQL_ROW_ERROR);
-        }
+        ret = fill_bound_column(
+            hstmt,
+            rowset_idx,
+            col_idx,
+            &bound_col,
+            target_val_addr,
+            target_len_addr,
+        );
+    }
+    ret
+}
+
+fn fill_bound_column(
+    hstmt: &mut OdbcHandleStmt,
+    rowset_idx: usize,
+    col_idx: usize,
+    bound_col: &OdbcBoundCol,
+    target_val_addr: SQLPOINTER,
+    target_len_addr: *mut SQLLEN,
+) -> SQLRETURN {
+    // SAFETY: the application keeps the bound buffers valid for the rowset.
+    let ret = unsafe {
+        statement_functions::get_data_stmt_result(
+            hstmt,
+            (col_idx + 1) as SQLUSMALLINT,
+            bound_col.target_type,
+            target_val_addr,
+            bound_col.len,
+            target_len_addr,
+        )
+    };
+    if !SQL_SUCCEEDED(ret) {
+        set_row_status(hstmt, rowset_idx, SQL_ROW_ERROR);
     }
     ret
 }

@@ -12,16 +12,8 @@ use crate::handle_functions::{
     set_diagnostic_record, try_handle,
 };
 use crate::handles::{OdbcHandleDbc, OdbcHandleStmt};
-use crate::odbc_utils::{
-    store_with_length, write_if_not_null, write_string_utf8, write_string_utf16,
-};
+use crate::odbc_utils::{CharType, store_with_length, write_if_not_null, write_text};
 use crate::statement_functions;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CharType {
-    Narrow,
-    Wide,
-}
 
 // Written as the C type SQLGetInfo specifies for the info type.
 enum InfoValue {
@@ -48,31 +40,16 @@ unsafe fn write_string_info(
         let dbc = convert_connection(connection_handle);
         if buffer_length < 0 {
             return match dbc {
-                Ok(dbc) => {
-                    let dsn = dbc.get_data_source_name();
-                    set_diagnostic_record(
-                        dbc,
-                        SQL_ERROR,
-                        "SQLGetInfo",
-                        "Invalid string or buffer length",
-                        SqlState::ST_HY090,
-                        &dsn,
-                    )
-                }
+                Ok(dbc) => dbc.set_diag(
+                    SQL_ERROR,
+                    "SQLGetInfo",
+                    "Invalid string or buffer length",
+                    SqlState::ST_HY090,
+                ),
                 Err(_) => SQL_ERROR,
             };
         }
-        let (written, len) = match char_type {
-            CharType::Narrow => (
-                write_string_utf8(s.as_bytes(), info_value_ptr.cast(), buffer_length as usize),
-                s.len(),
-            ),
-            CharType::Wide => {
-                let (written, utf16) =
-                    write_string_utf16(s, info_value_ptr.cast(), buffer_length as usize);
-                (written, utf16.len())
-            }
-        };
+        let (written, len) = write_text(s, char_type, info_value_ptr, buffer_length as usize);
         write_if_not_null(string_length, len as SQLSMALLINT);
         if info_value_ptr.is_null() || written >= len {
             return SQL_SUCCESS;
@@ -86,14 +63,11 @@ unsafe fn write_string_info(
             },
             (CharType::Wide, Err(_)) => return SQL_SUCCESS,
         };
-        let dsn = dbc.get_data_source_name();
-        set_diagnostic_record(
-            dbc,
+        dbc.set_diag(
             SQL_SUCCESS_WITH_INFO,
             "SQLGetInfo",
             "String data, right truncated",
             SqlState::ST_01004,
-            &dsn,
         )
     }
 }
@@ -168,14 +142,11 @@ unsafe fn get_info_internal(
     unsafe {
         if api_info::is_numeric_info_type(info_type) && info_value_ptr.is_null() {
             let dbc = try_handle!(convert_connection(connection_handle));
-            let dsn = dbc.get_data_source_name();
-            return set_diagnostic_record(
-                dbc,
+            return dbc.set_diag(
                 SQL_ERROR,
                 "SQLGetInfo",
                 "Invalid null value pointer for numeric info type.",
                 SqlState::ST_HY024,
-                &dsn,
             );
         }
 
@@ -382,7 +353,7 @@ unsafe fn get_info_internal(
             SQL_DATA_SOURCE_READ_ONLY => no(),
             SQL_DATABASE_NAME => {
                 let dbc = try_handle!(convert_connection(connection_handle));
-                let db_name = dbc.get_database_name();
+                let db_name = dbc.sql_attr_current_catalog.clone();
                 Str(if db_name == IN_MEMORY_PATH {
                     String::new()
                 } else {
@@ -638,15 +609,12 @@ unsafe fn get_info_internal(
             SQL_DTC_TRANSACTION_COST | SQL_RETURN_ESCAPE_CLAUSE => UInteger(0),
             _ => {
                 let dbc = try_handle!(convert_connection(connection_handle));
-                let dsn = dbc.get_data_source_name();
                 // a success, with a record of the unknown info type
-                return set_diagnostic_record(
-                    dbc,
+                return dbc.set_diag(
                     SQL_SUCCESS,
                     "SQLGetInfo",
                     &format!("Unrecognized attribute: {info_type}"),
                     SqlState::ST_HY092,
-                    &dsn,
                 );
             }
         };

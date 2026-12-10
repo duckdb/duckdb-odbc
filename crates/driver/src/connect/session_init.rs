@@ -36,20 +36,16 @@ impl SessionInitSqlFile {
     }
 }
 
-fn is_regex_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
-}
-
 // The length of the marker at the start of `text`, if it starts with one.
 fn marker_len(text: &[u8]) -> Option<usize> {
     let mut pos = text.strip_prefix(b"/*").map(|_| 2)?;
-    while pos < text.len() && is_regex_space(text[pos]) {
+    while pos < text.len() && string_util::is_space(text[pos]) {
         pos += 1;
     }
     pos += text[pos..]
         .strip_prefix(CONN_INIT_MARKER_WORD.as_bytes())
         .map(|_| CONN_INIT_MARKER_WORD.len())?;
-    while pos < text.len() && is_regex_space(text[pos]) {
+    while pos < text.len() && string_util::is_space(text[pos]) {
         pos += 1;
     }
     text[pos..].strip_prefix(b"*/").map(|_| pos + 2)

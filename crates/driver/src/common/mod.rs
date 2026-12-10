@@ -20,15 +20,6 @@ pub(crate) const IN_MEMORY_PATH: &str = ":memory:";
 //===--------------------------------------------------------------------===//
 
 pub(crate) mod string_util {
-    /// Lower-cases ASCII letters only, as DuckDB does.
-    pub(crate) fn lower(s: &str) -> String {
-        s.to_ascii_lowercase()
-    }
-
-    pub(crate) fn upper(s: &str) -> String {
-        s.to_ascii_uppercase()
-    }
-
     // Optimal string alignment distance, as DuckDB computes it for its own "did you mean" suggestions.
     fn levenshtein_distance(s1: &[u8], s2: &[u8]) -> usize {
         let (len1, len2) = (s1.len(), s2.len());
@@ -77,7 +68,10 @@ pub(crate) mod string_util {
                 (candidate, levenshtein_distance(compared, input_bytes))
             })
             .collect();
-        scores.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| lower(a.0).cmp(&lower(b.0))));
+        scores.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+        });
         if scores.is_empty() {
             return String::new();
         }
@@ -97,7 +91,8 @@ pub(crate) mod string_util {
         result
     }
 
-    fn is_space(c: u8) -> bool {
+    /// C's `isspace`, which also counts vertical tab (0x0b), unlike `u8::is_ascii_whitespace`.
+    pub(crate) fn is_space(c: u8) -> bool {
         matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x0b)
     }
 
@@ -402,6 +397,12 @@ pub(crate) fn create_type(conn: &Connection, id: LogicalTypeID) -> OdbcResult<Lo
         return Ok(LogicalType::from_text(conn, "NULL")?);
     }
     Ok(LogicalType::create_from_id(conn, id, Parameters::None)?)
+}
+
+/// `value` cast to the type with the given id.
+pub(crate) fn cast_to(conn: &Connection, value: &Value, id: LogicalTypeID) -> OdbcResult<Value> {
+    let target_type = create_type(conn, id)?;
+    Ok(value.cast(conn, &target_type)?)
 }
 
 /// The value rendered as text, as a cast to VARCHAR does.

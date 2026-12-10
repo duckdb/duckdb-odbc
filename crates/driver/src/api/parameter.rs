@@ -91,8 +91,8 @@ pub unsafe extern "system" fn SQLPutData(
         // SAFETY: the application passes its handle and data.
         unsafe {
             let hstmt = try_handle!(convert_hstmt_prepared(statement_handle));
-            // SQL_SUCCESS, whatever putting the data returns
-            let _ = hstmt.param_desc.put_data(data_ptr, str_len_or_ind_ptr);
+            // SQL_SUCCESS, also when the data has no parameter to go to
+            hstmt.param_desc.put_data(data_ptr, str_len_or_ind_ptr);
         }
         SQL_SUCCESS
     })

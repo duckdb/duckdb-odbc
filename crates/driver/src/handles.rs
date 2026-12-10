@@ -31,14 +31,13 @@ use odbc_defs::*;
 
 use crate::api_info;
 use crate::common::{OdbcResult, OdbcType};
-use crate::descriptor::{DescRecord, OdbcHandleDesc};
+use crate::descriptor::{DescRecord, DescriptorPair, OdbcHandleDesc};
 use crate::diagnostic::{OdbcDiagnostic, SqlState};
 use crate::handle_functions::set_diagnostic_record;
 use crate::neo_ext;
 use crate::odbc_fetch::OdbcFetch;
 use crate::odbc_utils;
 use crate::parameter_descriptor::ParameterDescriptor;
-use crate::row_descriptor::RowDescriptor;
 
 // Marks a live handle; cleared when the handle is freed.
 const HANDLE_MAGIC: u32 = 0x4455_4B4F;
@@ -260,11 +259,11 @@ impl OdbcHandleDbc {
         for &stmt in &self.vec_stmt_ref {
             // SAFETY: as in close_connection.
             let stmt = unsafe { &mut *stmt };
-            if stmt.param_desc.get_apd() == old_desc {
-                stmt.param_desc.reset_current_apd();
+            if stmt.param_desc.descs.cur_app_ptr() == old_desc {
+                stmt.param_desc.descs.reset_current_app();
             }
-            if stmt.row_desc.get_ard() == old_desc {
-                stmt.row_desc.reset_current_ard();
+            if stmt.row_desc.cur_app_ptr() == old_desc {
+                stmt.row_desc.reset_current_app();
             }
         }
     }
@@ -275,12 +274,20 @@ impl OdbcHandleDbc {
         }
     }
 
-    pub(crate) fn get_database_name(&self) -> String {
-        self.sql_attr_current_catalog.clone()
-    }
-
     pub(crate) fn get_data_source_name(&self) -> String {
         self.dsn.clone()
+    }
+
+    /// Adds a diagnostic record with the data source name of the connection and returns `ret`.
+    pub(crate) fn set_diag(
+        &mut self,
+        ret: SQLRETURN,
+        component: &str,
+        msg: &str,
+        sqlstate: SqlState,
+    ) -> SQLRETURN {
+        let data_source = self.get_data_source_name();
+        set_diagnostic_record(self, ret, component, msg, sqlstate, &data_source)
     }
 
     /// Executes a statement on the connection for the driver itself, discarding any result.
@@ -489,7 +496,8 @@ pub(crate) struct OdbcHandleStmt {
 
     pub(crate) odbc_fetcher: OdbcFetch,
     pub(crate) param_desc: ParameterDescriptor,
-    pub(crate) row_desc: RowDescriptor,
+    /// The ARD (application) and IRD (implementation) descriptors.
+    pub(crate) row_desc: DescriptorPair,
 }
 
 impl AsOdbcHandle for OdbcHandleStmt {
@@ -521,11 +529,11 @@ impl OdbcHandleStmt {
             client_attrs: OdbcStmtClientAttrs::default(),
             odbc_fetcher: OdbcFetch::new(),
             param_desc: ParameterDescriptor::new(dbc),
-            row_desc: RowDescriptor::new(dbc),
+            row_desc: DescriptorPair::new(dbc),
         }));
         // SAFETY: stmt was just allocated, dbc is live.
         unsafe {
-            (*stmt).row_desc.ird_mut().stmt = stmt;
+            (*stmt).row_desc.imp_mut().stmt = stmt;
             (*dbc).vec_stmt_ref.push(stmt);
         }
         stmt
@@ -548,10 +556,6 @@ impl OdbcHandleStmt {
         unsafe { neo_ext::detach_connection(self.dbc().connection()) }
     }
 
-    pub(crate) fn data_source_name(&self) -> String {
-        self.dbc().get_data_source_name()
-    }
-
     /// Adds a diagnostic record with the data source name of the connection and returns `ret`.
     pub(crate) fn set_diag(
         &mut self,
@@ -560,15 +564,20 @@ impl OdbcHandleStmt {
         msg: &str,
         sqlstate: SqlState,
     ) -> SQLRETURN {
-        let data_source = self.data_source_name();
+        let data_source = self.dbc().get_data_source_name();
         set_diagnostic_record(self, ret, component, msg, sqlstate, &data_source)
+    }
+
+    /// Forgets the result of the last execution.
+    pub(crate) fn clear_result(&mut self) {
+        self.has_result = false;
+        self.result_error.clear();
+        self.odbc_fetcher.clear_chunks();
     }
 
     pub(crate) fn close(&mut self) {
         self.open = false;
-        self.has_result = false;
-        self.result_error.clear();
-        self.odbc_fetcher.clear_chunks();
+        self.clear_result();
         // the parameter values can be reused after
         self.param_desc.reset();
     }
@@ -608,7 +617,7 @@ impl OdbcHandleStmt {
 
     /// Describes the result columns in the IRD.
     pub(crate) fn fill_ird(&mut self, types: &[OdbcType], names: &[String]) {
-        let ird = self.row_desc.ird_mut();
+        let ird = self.row_desc.imp_mut();
         ird.reset();
         ird.header.sql_desc_count = 0;
         for (col_type, name) in types.iter().zip(names) {

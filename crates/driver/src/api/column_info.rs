@@ -6,13 +6,7 @@ use crate::diagnostic::SqlState;
 use crate::entry::guarded_on;
 use crate::handle_functions::{convert_hstmt_prepared, set_diagnostic_record, try_handle};
 use crate::handles::OdbcHandleStmt;
-use crate::odbc_utils::{write_if_not_null, write_string_utf8, write_string_utf16};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CharType {
-    Narrow,
-    Wide,
-}
+use crate::odbc_utils::{CharType, write_if_not_null, write_text};
 
 // Truncates with 01004; `string_length` gets the length in characters.
 unsafe fn write_string_col(
@@ -34,28 +28,19 @@ unsafe fn write_string_col(
     }
     // SAFETY: the application passes a buffer of buffer_length bytes, or null, and a writable length or null.
     let (written, len) = unsafe {
-        let (written, len) = match char_type {
-            CharType::Narrow => (
-                write_string_utf8(
-                    s.as_bytes(),
-                    character_attribute_ptr.cast(),
-                    buffer_length as usize,
-                ),
-                s.len(),
-            ),
-            CharType::Wide => {
-                let (written, utf16) =
-                    write_string_utf16(s, character_attribute_ptr.cast(), buffer_length as usize);
-                (written, utf16.len())
-            }
-        };
+        let (written, len) = write_text(
+            s,
+            char_type,
+            character_attribute_ptr,
+            buffer_length as usize,
+        );
         write_if_not_null(string_length, len as SQLSMALLINT);
         (written, len)
     };
     if !character_attribute_ptr.is_null() && written < len {
         // the diagnostic of the wide variant has no data source
         let data_source = if char_type == CharType::Narrow {
-            hstmt.data_source_name()
+            hstmt.dbc().get_data_source_name()
         } else {
             String::new()
         };
@@ -88,10 +73,10 @@ unsafe fn describe_col_internal(
     unsafe {
         let hstmt = try_handle!(convert_hstmt_prepared(statement_handle));
         let column_number = usize::from(column_number);
-        if column_number < 1 || column_number > hstmt.row_desc.ird().get_record_count() {
+        if column_number < 1 || column_number > hstmt.row_desc.imp().records.len() {
             return SQL_ERROR;
         }
-        let desc_record = hstmt.row_desc.ird_mut().get_desc_record(column_number - 1);
+        let desc_record = hstmt.row_desc.imp_mut().get_desc_record(column_number - 1);
         let name = desc_record.sql_desc_name.clone();
         let col_type = desc_record.logical_type.clone();
         let ret = write_string_col(
@@ -230,7 +215,7 @@ unsafe fn col_attribute_internal(
                 SqlState::ST_07005,
             );
         }
-        let record_count = hstmt.row_desc.ird().get_record_count();
+        let record_count = hstmt.row_desc.imp().records.len();
         // SQL_DESC_TYPE and SQL_DESC_OCTET_LENGTH should return values for column 0
         if column_number < 1 || usize::from(column_number) > record_count {
             return hstmt.set_diag(
@@ -242,7 +227,7 @@ unsafe fn col_attribute_internal(
         }
         let record_idx = usize::from(column_number) - 1;
         // taken out of the IRD while the statement's diagnostics change, put back below
-        let record = std::mem::take(hstmt.row_desc.ird_mut().get_desc_record(record_idx));
+        let record = std::mem::take(hstmt.row_desc.imp_mut().get_desc_record(record_idx));
         let numeric = |hstmt: &mut OdbcHandleStmt, val: SQLLEN| {
             set_numeric_attribute_ptr(hstmt, val, numeric_attribute_ptr)
         };
@@ -357,7 +342,7 @@ unsafe fn col_attribute_internal(
             ),
         };
         let ret = attribute();
-        *hstmt.row_desc.ird_mut().get_desc_record(record_idx) = record;
+        *hstmt.row_desc.imp_mut().get_desc_record(record_idx) = record;
         ret
     }
 }
@@ -458,7 +443,7 @@ pub unsafe extern "system" fn SQLNumResultCols(
             return SQL_ERROR;
         }
         let count = if hstmt.returns_rows() {
-            hstmt.row_desc.ird().get_record_count() as SQLSMALLINT
+            hstmt.row_desc.imp().records.len() as SQLSMALLINT
         } else {
             0
         };

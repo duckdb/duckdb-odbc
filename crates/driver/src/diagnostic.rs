@@ -229,14 +229,6 @@ impl OdbcDiagnostic {
         diag_record.sql_diag_message_text = msg;
     }
 
-    pub(crate) fn add_diag_record(&mut self, diag_record: DiagRecord) {
-        self.diag_records.push(diag_record);
-    }
-
-    pub(crate) fn get_total_records(&self) -> usize {
-        self.diag_records.len()
-    }
-
     pub(crate) fn clean(&mut self) {
         self.header = DiagHeader::default();
         self.diag_records.clear();
