@@ -11,7 +11,7 @@ use duckdb_neo::{
 use odbc_defs::*;
 
 use crate::common::temporal::{date, time, timestamp};
-use crate::common::{OdbcResult, create_null, create_varchar};
+use crate::common::{OdbcResult, create_varchar};
 use crate::descriptor::{DescRecord, DescriptorPair};
 use crate::diagnostic::SqlState;
 use crate::handles::{OdbcHandleDbc, OdbcHandleStmt};
@@ -384,7 +384,7 @@ pub(crate) fn get_param_values(stmt: &mut OdbcHandleStmt) -> SQLRETURN {
                 // the parameter set is reported as failed and not executed; the values are kept in parameter order
                 set_status(SQL_PARAM_ERROR);
                 stmt.param_desc.skip_paramset = true;
-                if let Ok(null) = create_null(stmt.dbc().connection()) {
+                if let Ok(null) = stmt.null_value() {
                     stmt.param_desc.set_value(null, rec_idx);
                 }
             }
@@ -480,7 +480,7 @@ fn read_param_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcR
     }
     // SAFETY: the application keeps its bound indicators readable.
     if sql_data_ptr.is_null() || sql_ind_ptr.is_null() || unsafe { src.ind() } == SQL_NULL_DATA {
-        let null = create_null(stmt.dbc().connection())?;
+        let null = stmt.null_value()?;
         stmt.param_desc.set_value(null, rec_idx);
         return Ok(ParamRead::Set);
     }

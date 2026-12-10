@@ -395,31 +395,36 @@ pub(crate) fn type_id_to_string(id: LogicalTypeID) -> &'static str {
 }
 
 /// The type with the given id.
-pub(crate) fn create_type(conn: &Connection, id: LogicalTypeID) -> OdbcResult<LogicalType> {
+pub(crate) fn create_type<C: HasFactory + ?Sized>(
+    link: &C,
+    id: LogicalTypeID,
+) -> OdbcResult<LogicalType> {
     if id == LogicalTypeID::SqlNull {
         // the type of an untyped NULL is not built by id
-        return Ok(LogicalType::from_text(conn, "NULL")?);
+        return Ok(LogicalType::from_text(link, "NULL")?);
     }
-    Ok(LogicalType::create_from_id(conn, id, Parameters::None)?)
+    Ok(LogicalType::create_from_id(link, id, Parameters::None)?)
 }
 
 /// `value` cast to the type with the given id.
-pub(crate) fn cast_to(conn: &Connection, value: &Value, id: LogicalTypeID) -> OdbcResult<Value> {
-    let target_type = create_type(conn, id)?;
-    Ok(value.cast(conn, &target_type)?)
-}
-
-/// The value rendered as text, as a cast to VARCHAR does.
-pub(crate) fn value_to_string<C: HasFactory + ?Sized>(
+pub(crate) fn cast_to<C: HasFactory + ?Sized>(
     link: &C,
     value: &Value,
+    id: LogicalTypeID,
+) -> OdbcResult<Value> {
+    let target_type = create_type(link, id)?;
+    Ok(value.cast(link, &target_type)?)
+}
+
+/// The value rendered as text: a VARCHAR as it is, any other value through `to_varchar`, its cast to VARCHAR.
+pub(crate) fn value_to_string(
+    value: &Value,
+    to_varchar: impl FnOnce(&Value) -> OdbcResult<Value>,
 ) -> OdbcResult<String> {
     if value.logical_type()?.id()? == LogicalTypeID::Varchar {
         return Ok(value.get::<String>()?.unwrap_or_default());
     }
-    let varchar = LogicalType::create_from_id(link, LogicalTypeID::Varchar, Parameters::None)?;
-    let text = value.cast(link, &varchar)?;
-    Ok(text.get::<String>()?.unwrap_or_default())
+    Ok(to_varchar(value)?.get::<String>()?.unwrap_or_default())
 }
 
 /// `bytes` as text, with DuckDB's error when they are not UTF-8.
@@ -432,14 +437,6 @@ pub(crate) fn utf8_text(bytes: &[u8]) -> OdbcResult<&str> {
 /// A VARCHAR value with the given text, which must be valid UTF-8.
 pub(crate) fn create_varchar(conn: &Connection, bytes: &[u8]) -> OdbcResult<Value> {
     Ok(utf8_text(bytes)?.value(conn)?)
-}
-
-/// A NULL value of the untyped NULL type.
-pub(crate) fn create_null(conn: &Connection) -> OdbcResult<Value> {
-    Ok(Value::null(
-        conn,
-        &create_type(conn, LogicalTypeID::SqlNull)?,
-    )?)
 }
 
 #[cfg(test)]

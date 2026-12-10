@@ -16,6 +16,7 @@
 //! once. SQLCancel is the exception: it may be called from another thread while the statement runs, and only reads
 //! the connection's interrupt handle.
 
+use std::cell::RefCell;
 use std::ptr::{NonNull, null_mut};
 
 use duckdb_neo::{
@@ -23,13 +24,14 @@ use duckdb_neo::{
     connection::{Connection, InterruptHandle},
     error::DuckDBError,
     instance::Instance,
+    logical_type::{LogicalType, LogicalTypeID},
     query_result::{QueryResult, ResultType, StatementType},
     statement::{PreparedStatement, Statement},
     value::Value,
 };
 use odbc_defs::*;
 
-use crate::common::{OdbcResult, OdbcType};
+use crate::common::{self, OdbcResult, OdbcType, create_type};
 use crate::descriptor::{DescriptorPair, OdbcHandleDesc};
 use crate::diagnostic::{OdbcDiagnostic, SqlState};
 use crate::handle_functions::set_diagnostic_record;
@@ -248,6 +250,7 @@ impl OdbcHandleDbc {
             let stmt = unsafe { &mut *stmt };
             stmt.close();
             stmt.stmt = None;
+            stmt.cast_types.get_mut().clear();
         }
         self.interrupt = None;
         self.conn = None;
@@ -516,6 +519,7 @@ pub(crate) struct OdbcHandleStmt {
     pub(crate) param_desc: ParameterDescriptor,
     /// The ARD (application) and IRD (implementation) descriptors.
     pub(crate) row_desc: DescriptorPair,
+    cast_types: RefCell<Vec<(LogicalTypeID, LogicalType)>>,
 }
 
 impl AsOdbcHandle for OdbcHandleStmt {
@@ -548,6 +552,7 @@ impl OdbcHandleStmt {
             odbc_fetcher: OdbcFetch::new(),
             param_desc: ParameterDescriptor::new(dbc),
             row_desc: DescriptorPair::new(dbc),
+            cast_types: RefCell::default(),
         }));
         // SAFETY: stmt was just allocated, dbc is live.
         unsafe {
@@ -572,6 +577,38 @@ impl OdbcHandleStmt {
     pub(crate) unsafe fn detached_connection<'a>(&self) -> &'a Connection {
         // SAFETY: guaranteed by the caller.
         unsafe { neo_ext::detach_connection(self.dbc().connection()) }
+    }
+
+    /// `value` cast to the type with the given id; the statement keeps the type for its next values.
+    pub(crate) fn cast(&self, value: &Value, id: LogicalTypeID) -> OdbcResult<Value> {
+        self.with_type(id, |conn, target| value.cast(conn, target))
+    }
+
+    /// The value rendered as text, as a cast to VARCHAR does.
+    pub(crate) fn value_to_string(&self, value: &Value) -> OdbcResult<String> {
+        common::value_to_string(value, |value| self.cast(value, LogicalTypeID::Varchar))
+    }
+
+    /// A NULL value of the untyped NULL type, which the statement keeps like those of [`Self::cast`].
+    pub(crate) fn null_value(&self) -> OdbcResult<Value> {
+        self.with_type(LogicalTypeID::SqlNull, Value::null)
+    }
+
+    fn with_type<T>(
+        &self,
+        id: LogicalTypeID,
+        use_type: impl FnOnce(&Connection, &LogicalType) -> duckdb_neo::Result<T>,
+    ) -> OdbcResult<T> {
+        let conn = self.dbc().connection();
+        let mut types = self.cast_types.borrow_mut();
+        let target = match types.iter().position(|(cached, _)| *cached == id) {
+            Some(pos) => &types[pos].1,
+            None => {
+                types.push((id, create_type(conn, id)?));
+                &types[types.len() - 1].1
+            }
+        };
+        Ok(use_type(conn, target)?)
     }
 
     /// Adds a diagnostic record with the data source name of the connection and returns `ret`.

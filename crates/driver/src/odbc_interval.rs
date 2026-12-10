@@ -3,7 +3,7 @@
 use duckdb_neo::{logical_type::LogicalTypeID, types::IntervalValue, value::Value};
 use odbc_defs::*;
 
-use crate::common::{OdbcResult, cast_to, temporal::interval::*};
+use crate::common::{OdbcResult, temporal::interval::*};
 use crate::diagnostic::SqlState;
 use crate::handles::OdbcHandleStmt;
 
@@ -16,8 +16,8 @@ pub(crate) fn get_interval(
     match value.logical_type()?.id()? {
         LogicalTypeID::Interval => Ok(value.get::<IntervalValue>()?),
         LogicalTypeID::Varchar => {
-            let conn = hstmt.dbc().connection();
-            let cast = cast_to(conn, value, LogicalTypeID::Interval)
+            let cast = hstmt
+                .cast(value, LogicalTypeID::Interval)
                 .and_then(|interval| Ok(interval.get::<IntervalValue>()?));
             match cast {
                 Ok(interval) => Ok(interval),

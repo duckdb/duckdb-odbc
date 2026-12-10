@@ -13,11 +13,12 @@ use duckdb_neo::{
     connection::{Connection, SettingScope},
     environment::{Environment, StorageLocation},
     instance::{Instance, InstanceBuilder},
+    logical_type::LogicalTypeID,
 };
 use odbc_defs::*;
 
 use crate::common::{
-    IN_MEMORY_PATH, OdbcError, OdbcResult, string_util, utf8_text, value_to_string,
+    IN_MEMORY_PATH, OdbcError, OdbcResult, cast_to, string_util, utf8_text, value_to_string,
 };
 use crate::diagnostic::SqlState;
 use crate::handle_functions::set_diagnostic_record;
@@ -123,7 +124,11 @@ fn has_settings(instance: &Instance, options: &[(String, String)]) -> bool {
                 }
                 continue;
             }
-            if value_to_string(&requested, &wanted)? != value_to_string(instance, &current)? {
+            let wanted =
+                value_to_string(&wanted, |v| cast_to(&requested, v, LogicalTypeID::Varchar))?;
+            let current =
+                value_to_string(&current, |v| cast_to(instance, v, LogicalTypeID::Varchar))?;
+            if wanted != current {
                 return Ok(false);
             }
         }

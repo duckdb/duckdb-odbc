@@ -16,9 +16,7 @@ use odbc_defs::*;
 
 use crate::api_info;
 use crate::common::temporal::{date, time, timestamp};
-use crate::common::{
-    OdbcResult, OdbcType, cast_to, create_varchar, type_id_to_string, utf8_text, value_to_string,
-};
+use crate::common::{OdbcResult, OdbcType, create_varchar, type_id_to_string, utf8_text};
 use crate::diagnostic::SqlState;
 use crate::handle_functions::{convert_hstmt, try_handle, typed_handle_ptr};
 use crate::handles::{OdbcHandleStmt, OdbcHandleType, OdbcPreparedStatement};
@@ -337,11 +335,10 @@ fn wide_decimal_as_numeric(
     hstmt: &mut OdbcHandleStmt,
     val: &Value,
 ) -> OdbcResult<(SQL_NUMERIC_STRUCT, SQLRETURN)> {
-    let conn = hstmt.dbc().connection();
     let logical_type = val.logical_type()?;
     let mut scale = DecimalSignature::from_logical_type(&logical_type)?.scale as usize;
     // the text of a DECIMAL is its digits, with a sign when negative and a decimal point when the scale is not zero
-    let text = value_to_string(conn, val)?;
+    let text = hstmt.value_to_string(val)?;
 
     let max_digits = usize::from(MAX_NUMERIC_STRUCT_PRECISION);
     let mut negative = false;
@@ -396,8 +393,9 @@ unsafe fn get_internal_value<T: FromValue + Default>(
 ) -> SQLRETURN {
     // When the driver returns fixed-length data, such as an integer or a date structure, the driver ignores
     // BufferLength (see SQLBindCol in the ODBC docs).
-    let conn = hstmt.dbc().connection();
-    let casted = cast_to(conn, val, type_id).and_then(|casted| Ok(casted.get::<T>()?));
+    let casted = hstmt
+        .cast(val, type_id)
+        .and_then(|casted| Ok(casted.get::<T>()?));
     match casted {
         Ok(casted) => {
             // SAFETY: forwarded from the caller.
@@ -446,8 +444,7 @@ fn cast_string_value(
     val: &Value,
     type_id: LogicalTypeID,
 ) -> Option<Value> {
-    let conn = hstmt.dbc().connection();
-    match cast_to(conn, val, type_id) {
+    match hstmt.cast(val, type_id) {
         Ok(value) => Some(value),
         Err(error) => {
             hstmt.set_diag(
@@ -787,7 +784,7 @@ unsafe fn get_variable_data(
     let val = &data.val;
     let (bytes, char_size) = match target_type {
         SQL_C_WCHAR => {
-            let val_str = value_to_string(hstmt.dbc().connection(), val)?;
+            let val_str = hstmt.value_to_string(val)?;
             // the UTF-16 conversion gives the length (in bytes) even when the data is not returned
             let utf16: Vec<u8> = val_str.encode_utf16().flat_map(u16::to_ne_bytes).collect();
             (utf16, size_of::<SQLWCHAR>())
@@ -797,8 +794,8 @@ unsafe fn get_variable_data(
             let blob = if data.val_type_id == LogicalTypeID::Blob {
                 val.get::<BlobValue>()?.map_or_else(Vec::new, |b| b.0)
             } else {
-                let conn = hstmt.dbc().connection();
-                let text = create_varchar(conn, value_to_string(conn, val)?.as_bytes())?;
+                let text = hstmt.value_to_string(val)?;
+                let text = create_varchar(hstmt.dbc().connection(), text.as_bytes())?;
                 let Some(blob_val) = cast_string_value(hstmt, &text, LogicalTypeID::Blob) else {
                     return Ok(SQL_ERROR);
                 };
@@ -806,10 +803,7 @@ unsafe fn get_variable_data(
             };
             (blob, 0)
         }
-        _ => (
-            value_to_string(hstmt.dbc().connection(), val)?.into_bytes(),
-            1,
-        ),
+        _ => (hstmt.value_to_string(val)?.into_bytes(), 1),
     };
     // SAFETY: forwarded from the caller.
     Ok(unsafe {
