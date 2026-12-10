@@ -443,6 +443,70 @@ impl OdbcHandleDesc {
         self.records.clear();
     }
 
+    /// Describes the result columns in the IRD.
+    pub(crate) fn fill_ird(&mut self, types: &[OdbcType], names: &[String]) {
+        self.reset();
+        self.header.sql_desc_count = 0;
+        for (col_type, name) in types.iter().zip(names) {
+            let mut new_record = DescRecord {
+                logical_type: col_type.clone(),
+                sql_desc_base_column_name: name.clone(),
+                sql_desc_name: name.clone(),
+                sql_desc_label: name.clone(),
+                sql_desc_length: name.len() as SQLULEN,
+                sql_desc_unnamed: if name.is_empty() {
+                    SQL_UNNAMED
+                } else {
+                    SQL_NAMED
+                },
+                ..DescRecord::default()
+            };
+
+            let sql_type = col_type.sql_type();
+            if sql_type == SQL_INTERVAL {
+                // default mapping from INTERVAL -> SQL_INTERVAL_DAY_TO_SECOND
+                new_record.set_sql_desc_type(SQL_INTERVAL_DAY_TO_SECOND);
+            } else {
+                new_record.set_sql_desc_type(sql_type);
+            }
+
+            // unknown types (e.g. UUID) are cast to VARCHAR, see api_info
+            new_record.sql_desc_type_name = if sql_type == SQL_UNKNOWN_TYPE {
+                "VARCHAR".to_owned()
+            } else {
+                col_type.physical_type_name.clone()
+            };
+
+            if sql_type == SQL_DECIMAL || sql_type == SQL_NUMERIC {
+                // set_sql_desc_type initializes precision=38, scale=0 for both types; only DECIMAL types need their
+                // own precision/scale
+                if col_type.id == duckdb_neo::logical_type::LogicalTypeID::Decimal {
+                    // the descriptor fields are SQLSMALLINT: the width and scale of a wide DECIMAL saturate there,
+                    // while SQLDescribeCol and SQLColAttribute report them from the type
+                    new_record.sql_desc_precision =
+                        api_info::saturate_to_small_int(u64::from(col_type.decimal_width));
+                    new_record.sql_desc_scale =
+                        api_info::saturate_to_small_int(u64::from(col_type.decimal_scale));
+                }
+            } else if sql_type == SQL_TYPE_TIME || sql_type == SQL_TYPE_TIMESTAMP {
+                let precision = SQLSMALLINT::from(col_type.temporal_precision());
+                new_record.sql_desc_precision = precision;
+                // ODBC uses scale for fractional seconds
+                new_record.sql_desc_scale = precision;
+            }
+
+            new_record.sql_desc_display_size = col_type.display_size();
+            new_record.set_desc_unsigned_field(col_type);
+
+            // the name of DuckDB's system catalog
+            new_record.sql_desc_catalog_name = "system".to_owned();
+            // the schema of the column's table is not known: an empty string, as the ODBC docs allow
+            new_record.sql_desc_schema_name = String::new();
+
+            self.records.push(new_record);
+        }
+    }
+
     /// An implementation descriptor; only the IRD knows its statement.
     pub(crate) fn is_id(&self) -> bool {
         !self.stmt.is_null()

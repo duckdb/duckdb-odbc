@@ -721,15 +721,12 @@ unsafe fn get_type_info_internal(statement_handle: SQLHSTMT, data_type: SQLSMALL
     // SAFETY: the application passes its handle.
     let hstmt = try_handle!(unsafe { convert_hstmt(statement_handle) });
 
-    let mut query = String::from("SELECT * FROM (VALUES ");
-    if data_type == SQL_ALL_TYPES {
-        api_info::write_info_types_to_query_string(api_info::ODBC_SUPPORTED_SQL_TYPES, &mut query);
+    let rows = if data_type == SQL_ALL_TYPES {
+        api_info::type_info_rows(api_info::ODBC_SUPPORTED_SQL_TYPES)
     } else {
-        api_info::write_info_types_to_query_string(
-            &api_info::find_data_type(data_type),
-            &mut query,
-        );
-    }
+        api_info::type_info_rows(&api_info::find_data_type(data_type))
+    };
+    let mut query = format!("SELECT * FROM (VALUES {rows}");
     query += concat!(
         "\n\t) AS odbc_types (\n",
         "\t\t\"TYPE_NAME\",\n",

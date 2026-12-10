@@ -24,7 +24,7 @@ use crate::handle_functions::{convert_hstmt, try_handle, typed_handle_ptr};
 use crate::handles::{OdbcHandleStmt, OdbcHandleType, OdbcPreparedStatement};
 use crate::neo_ext;
 use crate::odbc_fetch;
-use crate::odbc_interval;
+use crate::odbc_interval::{self, IntervalFields};
 use crate::odbc_utils::{self, MAX_NUMERIC_STRUCT_PRECISION};
 use crate::parameter_descriptor;
 
@@ -137,18 +137,16 @@ pub(crate) fn finalize_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
     if !has_prepared {
         // SQLExecDirect: the IRD records are filled from the result once the statement ran, keeping the columns bound
         // so far
-        hstmt.fill_ird(&[], &[]);
+        hstmt.row_desc.imp_mut().fill_ird(&[], &[]);
         return ret;
     }
     if bound_all_parameters {
-        let stmt = hstmt.stmt.take().expect("checked above");
-        hstmt.fill_ird(&stmt.types, &stmt.names);
-        hstmt.stmt = Some(stmt);
+        let stmt = hstmt.stmt.as_ref().expect("checked above");
+        hstmt.row_desc.imp_mut().fill_ird(&stmt.types, &stmt.names);
     } else {
-        hstmt.fill_ird(&[], &[]);
+        hstmt.row_desc.imp_mut().fill_ird(&[], &[]);
     }
-    let count = hstmt.row_desc.imp().records.len();
-    hstmt.bound_cols.resize_with(count, Default::default);
+    hstmt.resize_bound_cols_to_ird();
     ret
 }
 
@@ -186,13 +184,11 @@ pub(crate) fn batch_execute_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
         .as_ref()
         .is_some_and(|stmt| stmt.bound_all_parameters);
     if !bound_all_parameters && hstmt.has_result {
-        let types = std::mem::take(&mut hstmt.result_types);
-        let names = std::mem::take(&mut hstmt.result_names);
-        hstmt.fill_ird(&types, &names);
-        hstmt.result_types = types;
-        hstmt.result_names = names;
-        let count = hstmt.row_desc.imp().records.len();
-        hstmt.bound_cols.resize_with(count, Default::default);
+        hstmt
+            .row_desc
+            .imp_mut()
+            .fill_ird(&hstmt.result_types, &hstmt.result_names);
+        hstmt.resize_bound_cols_to_ird();
     }
     ret
 }
@@ -337,11 +333,10 @@ fn throw_invalid_cast(
 
 // A value of a DECIMAL wider than 38 digits, exact at the largest scale up to the column's that fits 38 digits (only
 // trailing zeros of the fraction are dropped); 22003 when it needs more digits, it is never rounded.
-fn get_wide_decimal_as_numeric(
+fn wide_decimal_as_numeric(
     hstmt: &mut OdbcHandleStmt,
     val: &Value,
-    numeric: &mut SQL_NUMERIC_STRUCT,
-) -> OdbcResult<SQLRETURN> {
+) -> OdbcResult<(SQL_NUMERIC_STRUCT, SQLRETURN)> {
     let conn = hstmt.dbc().connection();
     let logical_type = val.logical_type()?;
     let mut scale = DecimalSignature::from_logical_type(&logical_type)?.scale as usize;
@@ -371,11 +366,12 @@ fn get_wide_decimal_as_numeric(
              SQL_C_CHAR instead",
             logical_type.to_text()?
         );
-        return Ok(hstmt.set_diag(SQL_ERROR, "SQLGetData", &msg, SqlState::ST_22003));
+        let ret = hstmt.set_diag(SQL_ERROR, "SQLGetData", &msg, SqlState::ST_22003);
+        return Ok((SQL_NUMERIC_STRUCT::default(), ret));
     }
 
     // val is the little-endian magnitude: 38 digits always fit its 16 bytes
-    numeric.val = [0; SQL_MAX_NUMERIC_LEN];
+    let mut numeric = SQL_NUMERIC_STRUCT::default();
     for c in digits.bytes() {
         let mut carry = u32::from(c - b'0');
         for byte in numeric.val.iter_mut() {
@@ -387,7 +383,7 @@ fn get_wide_decimal_as_numeric(
     numeric.precision = MAX_NUMERIC_STRUCT_PRECISION;
     numeric.scale = scale as SQLSCHAR;
     numeric.sign = if negative { 0 } else { 1 };
-    Ok(SQL_SUCCESS)
+    Ok((numeric, SQL_SUCCESS))
 }
 
 // Safety: `target_value_ptr` must be valid for writing a `T`, `str_len_or_ind_ptr` null or writable.
@@ -840,11 +836,15 @@ unsafe fn get_numeric(hstmt: &mut OdbcHandleStmt, data: &GetDataTarget) -> OdbcR
     let mut error = None;
     // SAFETY: the caller guarantees a buffer for a SQL_NUMERIC_STRUCT.
     unsafe {
+        // filled in place: the struct stays zeroed when the value does not convert
         write_struct::<SQL_NUMERIC_STRUCT>(data.target, |numeric| {
             if width > u32::from(MAX_NUMERIC_STRUCT_PRECISION) {
                 // a DECIMAL wider than SQL_NUMERIC_STRUCT: exact when the value fits the struct
-                match get_wide_decimal_as_numeric(hstmt, val, numeric) {
-                    Ok(r) => ret = r,
+                match wide_decimal_as_numeric(hstmt, val) {
+                    Ok((converted, r)) => {
+                        *numeric = converted;
+                        ret = r;
+                    }
                     Err(e) => error = Some(e),
                 }
                 return;
@@ -1041,30 +1041,7 @@ unsafe fn get_interval_struct(
     // SAFETY: the caller guarantees a buffer for a SQL_INTERVAL_STRUCT and a writable indicator or null.
     unsafe {
         write_struct::<SQL_INTERVAL_STRUCT>(data.target, |interval_struct| {
-            use odbc_interval::*;
-            match target_type {
-                SQL_C_INTERVAL_YEAR => set_year(&interval, interval_struct),
-                SQL_C_INTERVAL_MONTH => set_month(&interval, interval_struct),
-                SQL_C_INTERVAL_DAY => set_day(&interval, interval_struct),
-                SQL_C_INTERVAL_HOUR => set_hour(&interval, interval_struct),
-                SQL_C_INTERVAL_MINUTE => set_minute(&interval, interval_struct),
-                SQL_C_INTERVAL_SECOND => set_second(&interval, interval_struct),
-                SQL_C_INTERVAL_YEAR_TO_MONTH => {
-                    set_year(&interval, interval_struct);
-                    // fraction of years stored as months
-                    interval_struct.intval.year_month.month = (interval.months.wrapping_abs()
-                        % crate::common::temporal::interval::MONTHS_PER_YEAR)
-                        as SQLUINTEGER;
-                    interval_struct.interval_type = SQL_IS_YEAR_TO_MONTH;
-                }
-                SQL_C_INTERVAL_DAY_TO_HOUR => set_day_to_hour(&interval, interval_struct),
-                SQL_C_INTERVAL_DAY_TO_MINUTE => set_day_to_minute(&interval, interval_struct),
-                SQL_C_INTERVAL_DAY_TO_SECOND => set_day_to_second(&interval, interval_struct),
-                SQL_C_INTERVAL_HOUR_TO_MINUTE => set_hour_to_minute(&interval, interval_struct),
-                SQL_C_INTERVAL_HOUR_TO_SECOND => set_hour_to_second(&interval, interval_struct),
-                _ => set_minute_to_second(&interval, interval_struct),
-            }
-            set_signal(&interval, interval_struct);
+            interval_struct.set_interval(&interval, target_type)
         });
         odbc_utils::write_if_not_null(data.ind, size_of::<SQL_INTERVAL_STRUCT>() as SQLLEN);
     }

@@ -365,7 +365,7 @@ pub(crate) fn get_param_values(stmt: &mut OdbcHandleStmt) -> SQLRETURN {
     };
     set_status(SQL_PARAM_SUCCESS);
     for rec_idx in 0..stmt.param_desc.descs.imp().records.len() {
-        match set_value(stmt, rec_idx) {
+        match read_param_value(stmt, rec_idx) {
             ParamRead::Set => {}
             ParamRead::NeedData => {
                 set_status(SQL_NEED_DATA as SQLUSMALLINT);
@@ -395,8 +395,8 @@ pub(crate) fn get_param_values(stmt: &mut OdbcHandleStmt) -> SQLRETURN {
     stmt.param_desc.set_param_index()
 }
 
-fn set_value(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> ParamRead {
-    match set_value_internal(stmt, rec_idx) {
+fn read_param_value(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> ParamRead {
+    match read_param_value_internal(stmt, rec_idx) {
         Ok(read) => read,
         Err(error) => {
             stmt.set_diag(
@@ -439,7 +439,7 @@ impl ParamSource {
     }
 }
 
-fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<ParamRead> {
+fn read_param_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<ParamRead> {
     let param_desc = &stmt.param_desc;
     let Some(apd_record) = param_desc.descs.cur_app().records.get(rec_idx) else {
         return Ok(ParamRead::Failed);

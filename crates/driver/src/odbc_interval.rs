@@ -40,145 +40,178 @@ fn abs_micros(interval: &IntervalValue) -> i64 {
     interval.micros.wrapping_abs()
 }
 
-/// The sign of the most significant non-zero part (months, days, then microseconds).
-pub(crate) fn set_signal(interval: &IntervalValue, interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    let negative = if interval.months != 0 {
-        interval.months < 0
-    } else if interval.days != 0 {
-        interval.days < 0
-    } else {
-        interval.micros < 0
-    };
-    interval_struct.interval_sign = if negative { SQL_TRUE } else { SQL_FALSE };
+/// Sets the fields of an `SQL_INTERVAL_STRUCT` from an INTERVAL; the setters build on each other (an hour on the
+/// days, minutes on the hours, and so on).
+pub(crate) trait IntervalFields {
+    /// Sets the fields of the SQL_C_INTERVAL_* type `target_type` (any other one is MINUTE TO SECOND) and the sign.
+    fn set_interval(&mut self, interval: &IntervalValue, target_type: SQLSMALLINT);
+    /// The sign of the most significant non-zero part (months, days, then microseconds).
+    fn set_signal(&mut self, interval: &IntervalValue);
+    fn set_year(&mut self, interval: &IntervalValue);
+    fn set_month(&mut self, interval: &IntervalValue);
+    fn set_day(&mut self, interval: &IntervalValue);
+    fn day_second(&self) -> SQL_DAY_SECOND_STRUCT;
+    fn set_hour(&mut self, interval: &IntervalValue);
+    fn set_minute(&mut self, interval: &IntervalValue);
+    fn set_second(&mut self, interval: &IntervalValue);
+    fn set_year_to_month(&mut self, interval: &IntervalValue);
+    fn set_day_to_hour(&mut self, interval: &IntervalValue);
+    /// Moves the minutes out of the fraction.
+    fn split_minutes(&mut self);
+    /// Moves the seconds out of the fraction.
+    fn split_seconds(&mut self);
+    fn set_day_to_minute(&mut self, interval: &IntervalValue);
+    fn set_day_to_second(&mut self, interval: &IntervalValue);
+    fn set_hour_to_minute(&mut self, interval: &IntervalValue);
+    fn set_hour_to_second(&mut self, interval: &IntervalValue);
+    fn set_minute_to_second(&mut self, interval: &IntervalValue);
 }
 
-pub(crate) fn set_year(interval: &IntervalValue, interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    interval_struct.interval_type = SQL_IS_YEAR;
-    interval_struct.intval.year_month.year =
-        (interval.months.wrapping_abs() / MONTHS_PER_YEAR) as SQLUINTEGER;
-}
+impl IntervalFields for SQL_INTERVAL_STRUCT {
+    fn set_interval(&mut self, interval: &IntervalValue, target_type: SQLSMALLINT) {
+        match target_type {
+            SQL_C_INTERVAL_YEAR => self.set_year(interval),
+            SQL_C_INTERVAL_MONTH => self.set_month(interval),
+            SQL_C_INTERVAL_DAY => self.set_day(interval),
+            SQL_C_INTERVAL_HOUR => self.set_hour(interval),
+            SQL_C_INTERVAL_MINUTE => self.set_minute(interval),
+            SQL_C_INTERVAL_SECOND => self.set_second(interval),
+            SQL_C_INTERVAL_YEAR_TO_MONTH => self.set_year_to_month(interval),
+            SQL_C_INTERVAL_DAY_TO_HOUR => self.set_day_to_hour(interval),
+            SQL_C_INTERVAL_DAY_TO_MINUTE => self.set_day_to_minute(interval),
+            SQL_C_INTERVAL_DAY_TO_SECOND => self.set_day_to_second(interval),
+            SQL_C_INTERVAL_HOUR_TO_MINUTE => self.set_hour_to_minute(interval),
+            SQL_C_INTERVAL_HOUR_TO_SECOND => self.set_hour_to_second(interval),
+            _ => self.set_minute_to_second(interval),
+        }
+        self.set_signal(interval);
+    }
 
-pub(crate) fn set_month(interval: &IntervalValue, interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    interval_struct.interval_type = SQL_IS_MONTH;
-    interval_struct.intval.year_month.month = interval.months.wrapping_abs() as SQLUINTEGER;
-}
+    fn set_signal(&mut self, interval: &IntervalValue) {
+        let negative = if interval.months != 0 {
+            interval.months < 0
+        } else if interval.days != 0 {
+            interval.days < 0
+        } else {
+            interval.micros < 0
+        };
+        self.interval_sign = if negative { SQL_TRUE } else { SQL_FALSE };
+    }
 
-pub(crate) fn set_day(interval: &IntervalValue, interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    interval_struct.interval_type = SQL_IS_DAY;
-    // the absolute value of days
-    interval_struct.intval.day_second.day = interval
-        .days
-        .wrapping_add(interval.months.wrapping_mul(DAYS_PER_MONTH))
-        .wrapping_abs() as SQLUINTEGER;
-}
+    fn set_year(&mut self, interval: &IntervalValue) {
+        self.interval_type = SQL_IS_YEAR;
+        self.intval.year_month.year =
+            (interval.months.wrapping_abs() / MONTHS_PER_YEAR) as SQLUINTEGER;
+    }
 
-fn day_second(interval_struct: &SQL_INTERVAL_STRUCT) -> SQL_DAY_SECOND_STRUCT {
-    // SAFETY: SQL_DAY_SECOND_STRUCT has no invalid bit patterns.
-    unsafe { interval_struct.intval.day_second }
-}
+    fn set_month(&mut self, interval: &IntervalValue) {
+        self.interval_type = SQL_IS_MONTH;
+        self.intval.year_month.month = interval.months.wrapping_abs() as SQLUINTEGER;
+    }
 
-pub(crate) fn set_hour(interval: &IntervalValue, interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    // firstly, set number of days
-    set_day(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_HOUR;
-    let day = i64::from(day_second(interval_struct).day);
-    let hour = day * HOURS_PER_DAY + abs_micros(interval) / MICROS_PER_HOUR;
-    interval_struct.intval.day_second.hour = hour as SQLUINTEGER;
-    // remaining stores into the fraction
-    interval_struct.intval.day_second.fraction =
-        (abs_micros(interval) % MICROS_PER_HOUR) as SQLUINTEGER;
-}
+    fn set_day(&mut self, interval: &IntervalValue) {
+        self.interval_type = SQL_IS_DAY;
+        // the absolute value of days
+        self.intval.day_second.day = interval
+            .days
+            .wrapping_add(interval.months.wrapping_mul(DAYS_PER_MONTH))
+            .wrapping_abs() as SQLUINTEGER;
+    }
 
-pub(crate) fn set_minute(interval: &IntervalValue, interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    // firstly, set number of hours
-    set_hour(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_MINUTE;
-    let parts = day_second(interval_struct);
-    let minute =
-        i64::from(parts.hour) * MINS_PER_HOUR + i64::from(parts.fraction) / MICROS_PER_MINUTE;
-    interval_struct.intval.day_second.minute = minute as SQLUINTEGER;
-    interval_struct.intval.day_second.fraction =
-        (i64::from(parts.fraction) % MICROS_PER_MINUTE) as SQLUINTEGER;
-}
+    fn day_second(&self) -> SQL_DAY_SECOND_STRUCT {
+        // SAFETY: SQL_DAY_SECOND_STRUCT has no invalid bit patterns.
+        unsafe { self.intval.day_second }
+    }
 
-pub(crate) fn set_second(interval: &IntervalValue, interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    // firstly, set number of minutes
-    set_minute(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_SECOND;
-    let parts = day_second(interval_struct);
-    interval_struct.intval.day_second.second =
-        (i64::from(parts.minute) * SECS_PER_MINUTE) as SQLUINTEGER;
-    // only the minutes count towards the seconds: the whole seconds of the microseconds are dropped
-    interval_struct.intval.day_second.fraction =
-        (abs_micros(interval) % MICROS_PER_SEC) as SQLUINTEGER;
-}
+    fn set_hour(&mut self, interval: &IntervalValue) {
+        // firstly, set number of days
+        self.set_day(interval);
+        self.interval_type = SQL_IS_HOUR;
+        let day = i64::from(self.day_second().day);
+        let hour = day * HOURS_PER_DAY + abs_micros(interval) / MICROS_PER_HOUR;
+        self.intval.day_second.hour = hour as SQLUINTEGER;
+        // remaining stores into the fraction
+        self.intval.day_second.fraction = (abs_micros(interval) % MICROS_PER_HOUR) as SQLUINTEGER;
+    }
 
-pub(crate) fn set_day_to_hour(interval: &IntervalValue, interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    set_day(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_DAY_TO_HOUR;
-    interval_struct.intval.day_second.hour =
-        (abs_micros(interval) / MICROS_PER_HOUR) as SQLUINTEGER;
-    interval_struct.intval.day_second.fraction =
-        (abs_micros(interval) % MICROS_PER_HOUR) as SQLUINTEGER;
-}
+    fn set_minute(&mut self, interval: &IntervalValue) {
+        // firstly, set number of hours
+        self.set_hour(interval);
+        self.interval_type = SQL_IS_MINUTE;
+        let parts = self.day_second();
+        let minute =
+            i64::from(parts.hour) * MINS_PER_HOUR + i64::from(parts.fraction) / MICROS_PER_MINUTE;
+        self.intval.day_second.minute = minute as SQLUINTEGER;
+        self.intval.day_second.fraction =
+            (i64::from(parts.fraction) % MICROS_PER_MINUTE) as SQLUINTEGER;
+    }
 
-// Moves the minutes out of the fraction.
-fn split_minutes(interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    let fraction = i64::from(day_second(interval_struct).fraction);
-    interval_struct.intval.day_second.minute = (fraction / MICROS_PER_MINUTE) as SQLUINTEGER;
-    interval_struct.intval.day_second.fraction = (fraction % MICROS_PER_MINUTE) as SQLUINTEGER;
-}
+    fn set_second(&mut self, interval: &IntervalValue) {
+        // firstly, set number of minutes
+        self.set_minute(interval);
+        self.interval_type = SQL_IS_SECOND;
+        let parts = self.day_second();
+        self.intval.day_second.second = (i64::from(parts.minute) * SECS_PER_MINUTE) as SQLUINTEGER;
+        // only the minutes count towards the seconds: the whole seconds of the microseconds are dropped
+        self.intval.day_second.fraction = (abs_micros(interval) % MICROS_PER_SEC) as SQLUINTEGER;
+    }
 
-// Moves the seconds out of the fraction.
-fn split_seconds(interval_struct: &mut SQL_INTERVAL_STRUCT) {
-    let fraction = i64::from(day_second(interval_struct).fraction);
-    interval_struct.intval.day_second.second = (fraction / MICROS_PER_SEC) as SQLUINTEGER;
-    interval_struct.intval.day_second.fraction = (fraction % MICROS_PER_SEC) as SQLUINTEGER;
-}
+    fn set_year_to_month(&mut self, interval: &IntervalValue) {
+        self.set_year(interval);
+        // fraction of years stored as months
+        self.intval.year_month.month =
+            (interval.months.wrapping_abs() % MONTHS_PER_YEAR) as SQLUINTEGER;
+        self.interval_type = SQL_IS_YEAR_TO_MONTH;
+    }
 
-pub(crate) fn set_day_to_minute(
-    interval: &IntervalValue,
-    interval_struct: &mut SQL_INTERVAL_STRUCT,
-) {
-    set_day_to_hour(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_DAY_TO_MINUTE;
-    split_minutes(interval_struct);
-}
+    fn set_day_to_hour(&mut self, interval: &IntervalValue) {
+        self.set_day(interval);
+        self.interval_type = SQL_IS_DAY_TO_HOUR;
+        self.intval.day_second.hour = (abs_micros(interval) / MICROS_PER_HOUR) as SQLUINTEGER;
+        self.intval.day_second.fraction = (abs_micros(interval) % MICROS_PER_HOUR) as SQLUINTEGER;
+    }
 
-pub(crate) fn set_day_to_second(
-    interval: &IntervalValue,
-    interval_struct: &mut SQL_INTERVAL_STRUCT,
-) {
-    set_day_to_minute(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_DAY_TO_SECOND;
-    split_seconds(interval_struct);
-}
+    fn split_minutes(&mut self) {
+        let fraction = i64::from(self.day_second().fraction);
+        self.intval.day_second.minute = (fraction / MICROS_PER_MINUTE) as SQLUINTEGER;
+        self.intval.day_second.fraction = (fraction % MICROS_PER_MINUTE) as SQLUINTEGER;
+    }
 
-pub(crate) fn set_hour_to_minute(
-    interval: &IntervalValue,
-    interval_struct: &mut SQL_INTERVAL_STRUCT,
-) {
-    set_hour(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_HOUR_TO_MINUTE;
-    split_minutes(interval_struct);
-}
+    fn split_seconds(&mut self) {
+        let fraction = i64::from(self.day_second().fraction);
+        self.intval.day_second.second = (fraction / MICROS_PER_SEC) as SQLUINTEGER;
+        self.intval.day_second.fraction = (fraction % MICROS_PER_SEC) as SQLUINTEGER;
+    }
 
-pub(crate) fn set_hour_to_second(
-    interval: &IntervalValue,
-    interval_struct: &mut SQL_INTERVAL_STRUCT,
-) {
-    set_hour_to_minute(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_HOUR_TO_SECOND;
-    split_seconds(interval_struct);
-}
+    fn set_day_to_minute(&mut self, interval: &IntervalValue) {
+        self.set_day_to_hour(interval);
+        self.interval_type = SQL_IS_DAY_TO_MINUTE;
+        self.split_minutes();
+    }
 
-pub(crate) fn set_minute_to_second(
-    interval: &IntervalValue,
-    interval_struct: &mut SQL_INTERVAL_STRUCT,
-) {
-    set_minute(interval, interval_struct);
-    interval_struct.interval_type = SQL_IS_MINUTE_TO_SECOND;
-    split_seconds(interval_struct);
+    fn set_day_to_second(&mut self, interval: &IntervalValue) {
+        self.set_day_to_minute(interval);
+        self.interval_type = SQL_IS_DAY_TO_SECOND;
+        self.split_seconds();
+    }
+
+    fn set_hour_to_minute(&mut self, interval: &IntervalValue) {
+        self.set_hour(interval);
+        self.interval_type = SQL_IS_HOUR_TO_MINUTE;
+        self.split_minutes();
+    }
+
+    fn set_hour_to_second(&mut self, interval: &IntervalValue) {
+        self.set_hour_to_minute(interval);
+        self.interval_type = SQL_IS_HOUR_TO_SECOND;
+        self.split_seconds();
+    }
+
+    fn set_minute_to_second(&mut self, interval: &IntervalValue) {
+        self.set_minute(interval);
+        self.interval_type = SQL_IS_MINUTE_TO_SECOND;
+        self.split_seconds();
+    }
 }
 
 /// The datetime interval code of an interval type, `None` for any other type.

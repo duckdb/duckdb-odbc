@@ -168,14 +168,27 @@ pub(crate) struct DiagRecord {
 }
 
 impl DiagRecord {
-    pub(crate) fn new(msg: &str, sqlstate: SqlState, server_name: &str) -> Self {
+    /// The message text is formatted as `[vendor][component][data source] text`, see "Diagnostic Messages" in the
+    /// ODBC docs.
+    pub(crate) fn new(msg: &str, sqlstate: SqlState, server_name: &str, component: &str) -> Self {
+        let mut text = String::from("ODBC_DuckDB");
+        if !server_name.is_empty() {
+            text += "->";
+            text += server_name;
+        }
+        if !component.is_empty() {
+            text += "->";
+            text += component;
+        }
+        text += "\n";
+        text += msg;
         DiagRecord {
             sql_diag_column_number: SQL_NO_COLUMN_NUMBER,
             sql_diag_native: 0,
             sql_diag_row_number: SQL_NO_ROW_NUMBER,
             sql_diag_server_name: server_name.to_owned(),
             sql_diag_sqlstate: sqlstate,
-            sql_diag_message_text: msg.to_owned(),
+            sql_diag_message_text: text,
         }
     }
 
@@ -223,26 +236,6 @@ impl OdbcDiagnostic {
                 | SQL_DIAG_SQLSTATE
                 | SQL_DIAG_SUBCLASS_ORIGIN
         )
-    }
-
-    /// Formats the message as `[vendor][component][data source] text`, see "Diagnostic Messages" in the ODBC docs.
-    pub(crate) fn format_diagnostic_message(
-        diag_record: &mut DiagRecord,
-        data_source: &str,
-        component: &str,
-    ) {
-        let mut msg = String::from("ODBC_DuckDB");
-        if !data_source.is_empty() {
-            msg += "->";
-            msg += data_source;
-        }
-        if !component.is_empty() {
-            msg += "->";
-            msg += component;
-        }
-        msg += "\n";
-        msg += &diag_record.sql_diag_message_text;
-        diag_record.sql_diag_message_text = msg;
     }
 
     pub(crate) fn clean(&mut self) {

@@ -3,7 +3,7 @@
 use odbc_defs::*;
 
 use crate::descriptor::OdbcHandleDesc;
-use crate::diagnostic::{DiagRecord, OdbcDiagnostic, SqlState};
+use crate::diagnostic::{DiagRecord, SqlState};
 use crate::handles::{
     AsOdbcHandle, OdbcHandle, OdbcHandleDbc, OdbcHandleEnv, OdbcHandleStmt, OdbcHandleType,
 };
@@ -18,8 +18,7 @@ pub(crate) fn set_diagnostic_record<H: AsOdbcHandle + ?Sized>(
     sqlstate: SqlState,
     server_name: &str,
 ) -> SQLRETURN {
-    let mut diag_rec = DiagRecord::new(msg, sqlstate, server_name);
-    OdbcDiagnostic::format_diagnostic_message(&mut diag_rec, server_name, component);
+    let diag_rec = DiagRecord::new(msg, sqlstate, server_name, component);
     handle.base().odbc_diagnostic.diag_records.push(diag_rec);
     ret
 }

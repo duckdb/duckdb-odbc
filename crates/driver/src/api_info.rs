@@ -206,7 +206,7 @@ pub(crate) fn find_data_type(data_type: SQLSMALLINT) -> Vec<OdbcTypeInfo> {
 }
 
 /// The VALUES rows of the SQLGetTypeInfo query for `vec_types`.
-pub(crate) fn write_info_types_to_query_string(vec_types: &[OdbcTypeInfo], query: &mut String) {
+pub(crate) fn type_info_rows(vec_types: &[OdbcTypeInfo]) -> String {
     let rows: Vec<String> = vec_types
         .iter()
         .map(|info| {
@@ -237,7 +237,7 @@ pub(crate) fn write_info_types_to_query_string(vec_types: &[OdbcTypeInfo], query
             )
         })
         .collect();
-    *query += &rows.join(",");
+    rows.join(",")
 }
 
 /// The number of `SQLUSMALLINT`s of the `SQL_API_ALL_FUNCTIONS` array of SQLGetFunctions.

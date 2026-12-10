@@ -297,88 +297,82 @@ fn fetch_before_start_diag(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
 }
 
 // The tables "Cursor Positioning Rules" of SQLFetchScroll; positions there are 1-based, rowset_begin is 0-based.
+// The new rowset begin with SQL_SUCCESS or SQL_SUCCESS_WITH_INFO, else the return code.
 fn scroll_rowset_begin(
     hstmt: &mut OdbcHandleStmt,
     fetch_orientation: SQLSMALLINT,
     fetch_offset: SQLLEN,
-    new_rowset_begin: &mut i64,
-) -> SQLRETURN {
+) -> Result<(i64, SQLRETURN), SQLRETURN> {
     let rowset_size = hstmt.row_desc.app().header.sql_desc_array_size as i64;
     let fetcher = &mut hstmt.odbc_fetcher;
     match fetch_orientation {
         SQL_FETCH_NEXT => {
             if fetcher.rowset_begin == ROWSET_AFTER_END {
-                return SQL_NO_DATA;
+                return Err(SQL_NO_DATA);
             }
             // the cursor moves by the rowset size of the previous fetch
-            *new_rowset_begin = if fetcher.rowset_begin == ROWSET_BEFORE_START {
+            let begin = if fetcher.rowset_begin == ROWSET_BEFORE_START {
                 0
             } else {
                 fetcher.rowset_begin + fetcher.last_rowset_size as i64
             };
-            SQL_SUCCESS
+            Ok((begin, SQL_SUCCESS))
         }
         SQL_FETCH_PRIOR => {
             if fetcher.rowset_begin == ROWSET_BEFORE_START {
-                return SQL_NO_DATA;
+                return Err(SQL_NO_DATA);
             }
             if fetcher.rowset_begin == ROWSET_AFTER_END {
                 // the last rowset: the size of the result set is needed
                 let ret = fetcher.fetch_all();
                 if ret != SQL_SUCCESS {
-                    return ret;
+                    return Err(ret);
                 }
-                *new_rowset_begin = (fetcher.fetched_rows as i64 - rowset_size).max(0);
-                return SQL_SUCCESS;
+                return Ok((
+                    (fetcher.fetched_rows as i64 - rowset_size).max(0),
+                    SQL_SUCCESS,
+                ));
             }
             if fetcher.rowset_begin == 0 {
                 fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return SQL_NO_DATA;
+                return Err(SQL_NO_DATA);
             }
             if fetcher.rowset_begin < rowset_size {
-                *new_rowset_begin = 0;
-                return fetch_before_start_diag(hstmt);
+                return Ok((0, fetch_before_start_diag(hstmt)));
             }
-            *new_rowset_begin = fetcher.rowset_begin - rowset_size;
-            SQL_SUCCESS
+            Ok((fetcher.rowset_begin - rowset_size, SQL_SUCCESS))
         }
         SQL_FETCH_ABSOLUTE => {
             if fetch_offset == 0 {
                 fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return SQL_NO_DATA;
+                return Err(SQL_NO_DATA);
             }
             if fetch_offset > 0 {
                 // a row past the end of the result set positions the cursor after it, see fetch
-                *new_rowset_begin = fetch_offset as i64 - 1;
-                return SQL_SUCCESS;
+                return Ok((fetch_offset as i64 - 1, SQL_SUCCESS));
             }
             // a negative offset counts from the end: the size of the result set is needed
             let ret = fetcher.fetch_all();
             if ret != SQL_SUCCESS {
-                return ret;
+                return Err(ret);
             }
             let rows_from_end = (-(fetch_offset + 1)) as usize + 1;
             if rows_from_end <= fetcher.fetched_rows {
-                *new_rowset_begin = (fetcher.fetched_rows - rows_from_end) as i64;
-                return SQL_SUCCESS;
+                return Ok(((fetcher.fetched_rows - rows_from_end) as i64, SQL_SUCCESS));
             }
             if rows_from_end as i64 > rowset_size {
                 fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return SQL_NO_DATA;
+                return Err(SQL_NO_DATA);
             }
-            *new_rowset_begin = 0;
-            fetch_before_start_diag(hstmt)
+            Ok((0, fetch_before_start_diag(hstmt)))
         }
-        SQL_FETCH_FIRST => {
-            *new_rowset_begin = 0;
-            SQL_SUCCESS
-        }
-        _ => hstmt.set_diag(
+        SQL_FETCH_FIRST => Ok((0, SQL_SUCCESS)),
+        _ => Err(hstmt.set_diag(
             SQL_ERROR,
             "SQLFetchScroll",
             "Fetch type out of range",
             SqlState::ST_HY106,
-        ),
+        )),
     }
 }
 
@@ -401,16 +395,11 @@ pub(crate) fn fetch(
     // SQLGetData starts over on the rows of the new rowset
     hstmt.odbc_fetcher.reset_last_fetched_variable_val();
 
-    let mut new_rowset_begin = 0;
-    let mut ret = scroll_rowset_begin(
-        hstmt,
-        fetch_orientation,
-        fetch_offset,
-        &mut new_rowset_begin,
-    );
-    if !SQL_SUCCEEDED(ret) {
-        return ret;
-    }
+    let (new_rowset_begin, mut ret) =
+        match scroll_rowset_begin(hstmt, fetch_orientation, fetch_offset) {
+            Ok(scrolled) => scrolled,
+            Err(ret) => return ret,
+        };
     let rowset_begin_row = new_rowset_begin as usize;
 
     if hstmt.odbc_fetcher.cursor_type == SQL_CURSOR_FORWARD_ONLY {
