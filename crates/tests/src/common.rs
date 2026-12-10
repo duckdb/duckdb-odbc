@@ -401,8 +401,9 @@ pub fn connect_to_database() -> (SQLHANDLE, SQLHANDLE) {
     (env, dbc)
 }
 
+/// Allocates an environment (ODBC 3) and a connection, without connecting. Returns `(env, dbc)`.
 #[track_caller]
-fn allocate_connection() -> (SQLHANDLE, SQLHANDLE) {
+pub fn allocate_connection() -> (SQLHANDLE, SQLHANDLE) {
     let mut env: SQLHANDLE = null_mut();
     let mut dbc: SQLHANDLE = null_mut();
     unsafe {
@@ -466,6 +467,88 @@ pub fn exec_sql(hstmt: SQLHSTMT, query: &str) {
             SQL_NTS
         );
     }
+}
+
+/// Runs `query` with `SQLExecDirectW` and checks it succeeds.
+#[track_caller]
+pub fn exec_sql_wide(hstmt: SQLHSTMT, query: &str) {
+    unsafe {
+        execute_and_check!(
+            format!("SQLExecDirectW ({query})"),
+            hstmt,
+            SQLExecDirectW,
+            hstmt,
+            convert_to_sqlwchar_nts(query).as_mut_ptr(),
+            SQL_NTS
+        );
+    }
+}
+
+/// Prepares `query` with `SQLPrepare` and checks it succeeds.
+#[track_caller]
+pub fn prepare(hstmt: SQLHSTMT, query: &str) {
+    unsafe {
+        execute_and_check!(
+            format!("SQLPrepare ({query})"),
+            hstmt,
+            SQLPrepare,
+            hstmt,
+            convert_to_sqlchar(query).as_mut_ptr(),
+            SQL_NTS
+        );
+    }
+}
+
+/// Allocates a statement on `dbc` and checks it succeeds.
+#[track_caller]
+pub fn alloc_statement(dbc: SQLHDBC) -> SQLHSTMT {
+    let mut hstmt: SQLHSTMT = null_mut();
+    unsafe {
+        execute_and_check!(
+            "SQLAllocHandle (HSTMT)",
+            hstmt,
+            SQLAllocHandle,
+            SQL_HANDLE_STMT,
+            dbc,
+            &mut hstmt
+        );
+    }
+    hstmt
+}
+
+/// Closes the cursor of `hstmt` (`SQLFreeStmt` with `SQL_CLOSE`) and checks it succeeds.
+#[track_caller]
+pub fn close_cursor(hstmt: SQLHSTMT) {
+    unsafe {
+        execute_and_check!(
+            "SQLFreeStmt (SQL_CLOSE)",
+            hstmt,
+            SQLFreeStmt,
+            hstmt,
+            SQL_CLOSE
+        );
+    }
+}
+
+/// Frees `hstmt` with `SQLFreeHandle`, without closing its cursor first, and checks it succeeds.
+#[track_caller]
+pub fn free_statement(hstmt: SQLHSTMT) {
+    unsafe {
+        execute_and_check!(
+            "SQLFreeHandle (HSTMT)",
+            hstmt,
+            SQLFreeHandle,
+            SQL_HANDLE_STMT,
+            hstmt
+        );
+    }
+}
+
+/// Closes the cursor of `hstmt`, then frees it.
+#[track_caller]
+pub fn close_and_free_statement(hstmt: SQLHSTMT) {
+    close_cursor(hstmt);
+    free_statement(hstmt);
 }
 
 /// Creates the tables `test_table_1`, `bool_table`, `bytea_table`, `decimal_table`, `interval_table`,

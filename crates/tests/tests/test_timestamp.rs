@@ -68,60 +68,6 @@ fn get_data<T>(hstmt: SQLHSTMT, col: SQLUSMALLINT, c_type: SQLSMALLINT, value: &
     }
 }
 
-fn alloc_statement(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
-fn free_statement(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
-}
-
-fn exec_direct(hstmt: SQLHSTMT, query: &str) {
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(query).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
-}
-
-fn prepare(hstmt: SQLHSTMT, query: &str) {
-    unsafe {
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar(query).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
-}
-
 fn fetch(hstmt: SQLHSTMT) {
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -137,18 +83,18 @@ fn test_sqlbindparameter_with_timestamp_type() {
     let hstmt = alloc_statement(dbc);
 
     // Create table
-    exec_direct(
+    exec_sql(
         hstmt,
         "CREATE TABLE timestamp_bind_test (col1 INT, col2 TIMESTAMP)",
     );
 
     // Insert literal value
-    exec_direct(
+    exec_sql(
         hstmt,
         "INSERT INTO timestamp_bind_test VALUES(41, '2000-01-01 12:10:30.123456'::TIMESTAMP)",
     );
     // Fetch and check
-    exec_direct(
+    exec_sql(
         hstmt,
         "SELECT col2 FROM timestamp_bind_test WHERE col1 = 41",
     );
@@ -189,7 +135,7 @@ fn test_sqlbindparameter_with_timestamp_type() {
     }
 
     // Fetch and check
-    exec_direct(
+    exec_sql(
         hstmt,
         "SELECT col2 FROM timestamp_bind_test WHERE col1 = 42",
     );
@@ -207,7 +153,7 @@ fn test_sqlbindparameter_with_timestamp_type() {
     }
 
     // Free the statement handle
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }
@@ -221,7 +167,7 @@ fn test_sqlbindparameter_with_date_type() {
     let hstmt = alloc_statement(dbc);
 
     // Create table
-    exec_direct(hstmt, "CREATE TABLE date_bind_test (col1 DATE)");
+    exec_sql(hstmt, "CREATE TABLE date_bind_test (col1 DATE)");
 
     // Insert value
     prepare(hstmt, "INSERT INTO date_bind_test VALUES (?)");
@@ -252,7 +198,7 @@ fn test_sqlbindparameter_with_date_type() {
 
     {
         // Fetch and check as DATE
-        exec_direct(hstmt, "SELECT * FROM date_bind_test");
+        exec_sql(hstmt, "SELECT * FROM date_bind_test");
         fetch(hstmt);
         let mut fetched = unset_date();
         get_data(hstmt, 1, SQL_C_TYPE_DATE, &mut fetched);
@@ -263,7 +209,7 @@ fn test_sqlbindparameter_with_date_type() {
 
     {
         // Fetch and check as TIMESTAMP
-        exec_direct(hstmt, "SELECT * FROM date_bind_test");
+        exec_sql(hstmt, "SELECT * FROM date_bind_test");
         fetch(hstmt);
         let mut fetched = unset_timestamp();
         get_data(hstmt, 1, SQL_C_TYPE_TIMESTAMP, &mut fetched);
@@ -277,7 +223,7 @@ fn test_sqlbindparameter_with_date_type() {
     }
 
     // Free the statement handle
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }
@@ -291,7 +237,7 @@ fn test_sqlbindparameter_with_time_type() {
     let hstmt = alloc_statement(dbc);
 
     // Create table
-    exec_direct(hstmt, "CREATE TABLE time_bind_test (col1 TIME)");
+    exec_sql(hstmt, "CREATE TABLE time_bind_test (col1 TIME)");
 
     // Insert value
     prepare(hstmt, "INSERT INTO time_bind_test VALUES (?)");
@@ -322,7 +268,7 @@ fn test_sqlbindparameter_with_time_type() {
 
     {
         // Fetch and check as TIME
-        exec_direct(hstmt, "SELECT * FROM time_bind_test");
+        exec_sql(hstmt, "SELECT * FROM time_bind_test");
         fetch(hstmt);
         let mut fetched = unset_time();
         get_data(hstmt, 1, SQL_C_TYPE_TIME, &mut fetched);
@@ -333,7 +279,7 @@ fn test_sqlbindparameter_with_time_type() {
 
     {
         // Fetch and check as TIMESTAMP
-        exec_direct(hstmt, "SELECT * FROM time_bind_test");
+        exec_sql(hstmt, "SELECT * FROM time_bind_test");
         fetch(hstmt);
         let mut fetched = unset_timestamp();
         get_data(hstmt, 1, SQL_C_TYPE_TIMESTAMP, &mut fetched);
@@ -347,7 +293,7 @@ fn test_sqlbindparameter_with_time_type() {
     }
 
     // Free the statement handle
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }
@@ -523,7 +469,7 @@ fn test_fetching_timestamp_tz_values_as_timestamp() {
 
     // Process this date as TIMESTAMP_TZ and fetch is as SQL_C_TYPE_TIMESTAMP,
     // return value must be converted to local using OS-configured time-zone
-    exec_direct(
+    exec_sql(
         hstmt,
         &format!("SELECT '{tm_local_st}+00'::TIMESTAMP WITH TIME ZONE"),
     );
@@ -532,7 +478,7 @@ fn test_fetching_timestamp_tz_values_as_timestamp() {
     get_data(hstmt, 1, SQL_C_TYPE_TIMESTAMP, &mut fetched_timestamp_tz);
 
     // Process the same date as TIMESTAMP, no time-zone conversion performed
-    exec_direct(
+    exec_sql(
         hstmt,
         &format!("SELECT '{tm_local_st}'::TIMESTAMP WITHOUT TIME ZONE"),
     );
@@ -553,7 +499,7 @@ fn test_fetching_timestamp_tz_values_as_timestamp() {
     assert_eq!(fetched_diff, os_utc_offset);
 
     // Free the statement handle
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }
@@ -570,13 +516,7 @@ fn execute_with_parameter<T>(
 ) -> SQLRETURN {
     *param_len = size_of::<T>() as SQLLEN;
     unsafe {
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
+        close_cursor(hstmt);
         prepare(hstmt, query);
         let mut param_count: SQLSMALLINT = 0;
         execute_and_check!("SQLNumParams", hstmt, SQLNumParams, hstmt, &mut param_count);
@@ -741,16 +681,8 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
     );
 
     // values before 1970 and before the common era, fetched as DATE, TIME and TIMESTAMP
-    unsafe {
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
-    }
-    exec_direct(
+    close_cursor(hstmt);
+    exec_sql(
         hstmt,
         "SELECT TIMESTAMP '1969-12-31 23:59:59.999999', DATE '0044-03-15 (BC)'",
     );
@@ -779,16 +711,8 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
     }
 
     // infinite values have no date and time parts
-    unsafe {
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
-    }
-    exec_direct(hstmt, "SELECT 'infinity'::TIMESTAMP, '-infinity'::DATE");
+    close_cursor(hstmt);
+    exec_sql(hstmt, "SELECT 'infinity'::TIMESTAMP, '-infinity'::DATE");
     fetch(hstmt);
     for col in 1..=2 {
         let mut timestamp = unset_timestamp();
@@ -806,6 +730,6 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
         assert_eq!(diagnostic(hstmt), "22007");
     }
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }

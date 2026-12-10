@@ -1,32 +1,13 @@
 use duckdb_odbc_tests::*;
 
 fn connect_and_allocate_statement() -> (SQLHANDLE, SQLHANDLE, SQLHSTMT) {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
     let (env, dbc) = connect_to_database();
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
+    let hstmt = alloc_statement(dbc);
     (env, dbc, hstmt)
 }
 
 fn free_statement_and_disconnect(env: SQLHANDLE, dbc: SQLHANDLE, hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -35,14 +16,7 @@ fn test_explain_output() {
     let (env, dbc, hstmt) = connect_and_allocate_statement();
 
     unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("EXPLAIN SELECT 42").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "EXPLAIN SELECT 42");
 
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         let mut cols: SQLSMALLINT = 0;
@@ -65,25 +39,11 @@ fn test_call_output() {
     let (env, dbc, hstmt) = connect_and_allocate_statement();
 
     unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "CREATE MACRO hello() AS TABLE SELECT 'Hello' AS column1, 'World' AS column2"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "CREATE MACRO hello() AS TABLE SELECT 'Hello' AS column1, 'World' AS column2",
         );
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("CALL hello()").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "CALL hello()");
 
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         let mut cols: SQLSMALLINT = 0;
@@ -107,23 +67,11 @@ fn test_execute_output() {
     let (env, dbc, hstmt) = connect_and_allocate_statement();
 
     unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("PREPARE p AS SELECT 'Hello' AS column1, 'World' AS column2")
-                .as_mut_ptr(),
-            SQL_NTS
+            "PREPARE p AS SELECT 'Hello' AS column1, 'World' AS column2",
         );
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("EXECUTE p").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "EXECUTE p");
 
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         let mut cols: SQLSMALLINT = 0;
@@ -147,14 +95,7 @@ fn test_the_result_columns_after_a_failed_sqlexecdirect() {
     let (env, dbc, hstmt) = connect_and_allocate_statement();
 
     unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT 1 AS a, 2 AS b, 3 AS c").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT 1 AS a, 2 AS b, 3 AS c");
         let mut cols: SQLSMALLINT = 0;
         execute_and_check!(
             "SQLNumResultCols",
@@ -184,13 +125,7 @@ fn test_the_result_columns_after_a_failed_sqlexecdirect() {
         let mut message = String::new();
         access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "07009");
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
+        close_cursor(hstmt);
 
         // fails when it is executed: it has no result columns, rather than those of the previous statement
         assert_eq!(
@@ -211,13 +146,7 @@ fn test_the_result_columns_after_a_failed_sqlexecdirect() {
         );
         assert_eq!(cols, 0);
 
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        free_statement(hstmt);
     }
     disconnect_from_database(env, dbc);
 }

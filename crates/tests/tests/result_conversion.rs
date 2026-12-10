@@ -421,14 +421,7 @@ fn convert_and_check(
     let mut content = [0xCD as SQLCHAR; 256];
     let mut content_len: SQLLEN = 0;
     let ret = unsafe {
-        execute_and_check!(
-            &query,
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(&query).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, &query);
 
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         SQLGetData(
@@ -449,27 +442,14 @@ fn convert_and_check(
     }
     convert_to_types(sql_type, &content, expected_result);
 
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-    }
+    close_cursor(hstmt);
 }
 
 #[test]
 fn test_converting_using_sqlgetdata() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
+    let hstmt = alloc_statement(dbc);
 
     for (type_index, [type_, type_to_convert]) in ALL_TYPES.iter().enumerate() {
         for (sql_type_index, sql_type) in ALL_SQL_TYPES.iter().enumerate() {
@@ -525,46 +505,20 @@ fn test_converting_using_sqlgetdata() {
         }
     }
 
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn test_sqlgetdata_with_sql_c_default_type() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
     let mut value: SQLSMALLINT = 0;
     let mut out_len: SQLLEN = 0;
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT CAST(42 AS BIGINT)").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT CAST(42 AS BIGINT)");
 
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         execute_and_check!(
@@ -582,16 +536,7 @@ fn test_sqlgetdata_with_sql_c_default_type() {
     assert_eq!(42, value);
     assert_eq!(2, out_len);
 
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }

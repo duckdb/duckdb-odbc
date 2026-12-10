@@ -99,7 +99,7 @@ fn data_at_execution(hstmt: SQLHSTMT) {
             data_check(hstmt, 0, &i.to_string());
         }
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
+        close_cursor(hstmt);
     }
 }
 
@@ -111,14 +111,7 @@ fn array_binding_data_at_execution(hstmt: SQLHSTMT) {
 
     unsafe {
         // Prepare a statement
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT id FROM bytea_table WHERE t = ?").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "SELECT id FROM bytea_table WHERE t = ?");
 
         // Set STMT attributes PARAM_BIND_TYPE, PARAM_STATUS_PTR, PARAMS_PROCESSED_PTR, and PARAMSET_SIZE
         execute_and_check!(
@@ -232,22 +225,11 @@ fn array_binding_data_at_execution(hstmt: SQLHSTMT) {
 
 #[test]
 fn test_sqlbindparameter_sqlparamdata_and_sqlputdata() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
 
     initialize_database(hstmt);
 
@@ -257,17 +239,8 @@ fn test_sqlbindparameter_sqlparamdata_and_sqlputdata() {
     // Tests data-at-execution for an array of parameters
     array_binding_data_at_execution(hstmt);
 
-    unsafe {
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    // Free the statement handle
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }
@@ -275,22 +248,12 @@ fn test_sqlbindparameter_sqlparamdata_and_sqlputdata() {
 // Execute a pivot statement
 #[test]
 fn pivot_statement() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         exec_sql(
             hstmt,
             "CREATE TABLE Cities (Country VARCHAR, Name VARCHAR, Year INT, Population INT);",
@@ -368,14 +331,7 @@ fn pivot_statement() {
         data_check(hstmt, 5, "738");
 
         // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

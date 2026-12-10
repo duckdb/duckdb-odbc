@@ -56,34 +56,6 @@ fn check_read_file(
     }
 }
 
-fn alloc_stmt(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
-fn close_and_free_stmt(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
-}
-
 #[test]
 fn test_allowed_paths_option() {
     let tmpdir = TempDirectory::new();
@@ -96,7 +68,7 @@ fn test_allowed_paths_option() {
         "Driver={{DuckDB Driver}};enable_external_access=false;allowed_paths=['{file_allowed_1}', '{file_allowed_2}']"
     ));
 
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
 
     // Check read from allowed path
     check_read_file(hstmt, &file_allowed_1, SQL_SUCCESS, "", "");
@@ -110,7 +82,7 @@ fn test_allowed_paths_option() {
         "Permission Error: Cannot access file",
     );
 
-    close_and_free_stmt(hstmt);
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }
@@ -129,7 +101,7 @@ fn test_allowed_directories_option() {
         "Driver={{DuckDB Driver}};enable_external_access=false;allowed_directories=['{dir_allowed_1}', '{dir_allowed_2}']"
     ));
 
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
 
     // Check read from allowed path
     check_read_file(
@@ -153,7 +125,7 @@ fn test_allowed_directories_option() {
     std::fs::remove_dir(&dir_allowed_1).unwrap();
     std::fs::remove_dir(&dir_not_allowed_1).unwrap();
 
-    close_and_free_stmt(hstmt);
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }

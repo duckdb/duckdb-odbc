@@ -18,35 +18,6 @@ use std::time::Duration;
 use duckdb_odbc_tests::*;
 
 #[track_caller]
-fn alloc_stmt(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = null_mut();
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
-#[track_caller]
-fn free_stmt(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
-}
-
-#[track_caller]
 fn diagnostic(handle: SQLHANDLE, handle_type: SQLSMALLINT) -> (String, String) {
     let mut state = String::new();
     let mut message = String::new();
@@ -103,7 +74,7 @@ impl SharedHandle {
 #[test]
 fn sqlcancel_interrupts_a_query_running_on_another_thread() {
     let (env, dbc) = driver_connect_to_database("Database=:memory:");
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     let shared = SharedHandle(hstmt);
     let done = AtomicBool::new(false);
 
@@ -141,7 +112,7 @@ fn sqlcancel_interrupts_a_query_running_on_another_thread() {
     }
     data_check(hstmt, 1, "42");
 
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -160,8 +131,8 @@ fn check_refused(hstmt: SQLHSTMT, attribute: SQLINTEGER, desc: SQLPOINTER, sqlst
 fn sqlsetstmtattr_takes_only_explicit_descriptors_of_the_connection() {
     let (env, dbc) = driver_connect_to_database("Database=:memory:");
     let (other_env, other_dbc) = driver_connect_to_database("Database=:memory:");
-    let hstmt = alloc_stmt(dbc);
-    let hstmt2 = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
+    let hstmt2 = alloc_statement(dbc);
     let implicit_ard = get_desc_handle(hstmt, SQL_ATTR_APP_ROW_DESC);
     let implicit_apd = get_desc_handle(hstmt, SQL_ATTR_APP_PARAM_DESC);
     let explicit_desc = alloc_desc(dbc);
@@ -216,8 +187,8 @@ fn sqlsetstmtattr_takes_only_explicit_descriptors_of_the_connection() {
             other_desc
         );
     }
-    free_stmt(hstmt2);
-    free_stmt(hstmt);
+    free_statement(hstmt2);
+    free_statement(hstmt);
     disconnect_from_database(other_env, other_dbc);
     disconnect_from_database(env, dbc);
 }
@@ -225,7 +196,7 @@ fn sqlsetstmtattr_takes_only_explicit_descriptors_of_the_connection() {
 #[test]
 fn statement_text_that_is_not_utf8_is_refused() {
     let (env, dbc) = driver_connect_to_database("Database=:memory:");
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     let mut latin1 = b"SELECT 'caf\xe9'\0".to_vec();
 
     let ret = unsafe { SQLExecDirect(hstmt, latin1.as_mut_ptr(), SQL_NTS) };
@@ -240,38 +211,8 @@ fn statement_text_that_is_not_utf8_is_refused() {
     assert_eq!(state, "42000");
     assert!(message.contains("Input is not valid UTF-8"), "{message}");
 
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
-}
-
-#[track_caller]
-fn alloc_connection() -> (SQLHANDLE, SQLHANDLE) {
-    let mut env: SQLHANDLE = null_mut();
-    let mut dbc: SQLHANDLE = null_mut();
-    unsafe {
-        assert_eq!(
-            SQLAllocHandle(SQL_HANDLE_ENV, null_mut(), &mut env),
-            SQL_SUCCESS
-        );
-        execute_and_check!(
-            "SQLSetEnvAttr",
-            null_mut(),
-            SQLSetEnvAttr,
-            env,
-            SQL_ATTR_ODBC_VERSION,
-            convert_to_sqlpointer(SQL_OV_ODBC3),
-            0
-        );
-        execute_and_check!(
-            "SQLAllocHandle (DBC)",
-            null_mut(),
-            SQLAllocHandle,
-            SQL_HANDLE_DBC,
-            env,
-            &mut dbc
-        );
-    }
-    (env, dbc)
 }
 
 #[track_caller]
@@ -285,7 +226,7 @@ fn free_connection(env: SQLHANDLE, dbc: SQLHANDLE) {
 #[test]
 fn a_connection_string_that_is_not_utf8_is_refused() {
     let tmpdir = TempDirectory::new();
-    let (env, dbc) = alloc_connection();
+    let (env, dbc) = allocate_connection();
     let mut conn_str = format!("Database={}/caf", tmpdir.path).into_bytes();
     conn_str.extend_from_slice(b"\xe9.db\0");
     let ret = unsafe {
@@ -311,7 +252,7 @@ fn a_connection_string_that_is_not_utf8_is_refused() {
 
 #[test]
 fn sqldriverconnect_refuses_a_negative_buffer_length() {
-    let (env, dbc) = alloc_connection();
+    let (env, dbc) = allocate_connection();
     let mut out = [0 as SQLCHAR; 256];
     let mut out_len: SQLSMALLINT = 0;
     let ret = unsafe {
@@ -343,28 +284,28 @@ fn connections_through_a_symbolic_link_share_the_database() {
     .unwrap();
 
     let (env, dbc) = driver_connect_to_database(&format!("Database={}/real/x.db", tmpdir.path));
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     exec_sql(hstmt, "CREATE TABLE t AS SELECT 42 AS i");
     // the same file through the link, and through `..` after the link
     for path in ["link/x.db", "link/../real/x.db"] {
         let (env2, dbc2) = driver_connect_to_database(&format!("Database={}/{path}", tmpdir.path));
-        let hstmt2 = alloc_stmt(dbc2);
+        let hstmt2 = alloc_statement(dbc2);
         exec_sql(hstmt2, "SELECT i FROM t");
         unsafe {
             execute_and_check!("SQLFetch", hstmt2, SQLFetch, hstmt2);
         }
         data_check(hstmt2, 1, "42");
-        free_stmt(hstmt2);
+        free_statement(hstmt2);
         disconnect_from_database(env2, dbc2);
     }
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn a_runtime_option_the_engine_refuses_is_reported_with_one_error_type() {
     let tmpdir = TempDirectory::new();
-    let (env, dbc) = alloc_connection();
+    let (env, dbc) = allocate_connection();
     // set on the new database before it is shared
     let conn_str = format!(
         "Database={}/runtime.db;allowed_directories=notalist",
@@ -399,13 +340,13 @@ fn a_runtime_option_the_engine_refuses_is_reported_with_one_error_type() {
 fn a_database_file_spills_next_to_itself() {
     let tmpdir = TempDirectory::new();
     let (env, dbc) = driver_connect_to_database(&format!("Database={}/spill.db", tmpdir.path));
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     exec_sql(hstmt, "SELECT current_setting('temp_directory')");
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
     }
     data_check(hstmt, 1, &format!("{}/spill.db.tmp", tmpdir.path));
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -414,7 +355,7 @@ fn sqlexecute_reads_an_array_of_wide_string_parameters() {
     const SET_COUNT: usize = 3;
     const ELEMENT_CHARS: usize = 10;
     let (env, dbc) = driver_connect_to_database("Database=:memory:");
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     exec_sql(hstmt, "CREATE TABLE w (id INTEGER, s VARCHAR)");
 
     // column-wise: SET_COUNT elements of ELEMENT_CHARS units; the buffer is larger than the array, zeroed
@@ -427,14 +368,7 @@ fn sqlexecute_reads_an_array_of_wide_string_parameters() {
     let mut indicators = [SQL_NTS as SQLLEN; SET_COUNT];
     let mut ids: [SQLINTEGER; SET_COUNT] = [1, 2, 3];
     unsafe {
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("INSERT INTO w VALUES (?, ?)").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "INSERT INTO w VALUES (?, ?)");
         execute_and_check!(
             "SQLSetStmtAttr (SQL_ATTR_PARAMSET_SIZE)",
             hstmt,
@@ -495,14 +429,14 @@ fn sqlexecute_reads_an_array_of_wide_string_parameters() {
     }
     data_check(hstmt, 1, "a,bb,ccc");
 
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn sqlgetdata_sets_every_field_of_an_interval_struct() {
     let (env, dbc) = driver_connect_to_database("Database=:memory:");
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     exec_sql(hstmt, "SELECT INTERVAL 3 YEAR");
     // SAFETY: the struct is plain integers, any bit pattern is one.
     let mut interval: SQL_INTERVAL_STRUCT =
@@ -539,7 +473,7 @@ fn sqlgetdata_sets_every_field_of_an_interval_struct() {
         (0, 0, 0, 0)
     );
 
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -554,7 +488,7 @@ fn check_not_utf8(ret: SQLRETURN, handle: SQLHANDLE, handle_type: SQLSMALLINT, s
 #[test]
 fn catalog_function_arguments_that_are_not_utf8_are_refused() {
     let (env, dbc) = driver_connect_to_database("Database=:memory:");
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     let mut latin1 = b"caf\xe9\0".to_vec();
 
     let ret = unsafe {
@@ -587,7 +521,7 @@ fn catalog_function_arguments_that_are_not_utf8_are_refused() {
     };
     check_not_utf8(ret, hstmt, SQL_HANDLE_STMT, "42000");
 
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -624,7 +558,7 @@ fn an_odbc_ini_value_that_is_not_utf8_is_refused() {
     };
     assert_ne!(written, 0);
 
-    let (env, dbc) = alloc_connection();
+    let (env, dbc) = allocate_connection();
     check_not_utf8(driver_connect_dsn(dbc), dbc, SQL_HANDLE_DBC, "HY000");
     // no database was created
     assert_eq!(std::fs::read_dir(&tmpdir.path).unwrap().count(), 0);
@@ -638,7 +572,7 @@ fn a_session_init_file_that_is_not_utf8_is_refused() {
     std::fs::write(&path, b"CREATE TABLE caf\xe9 (i INTEGER);").unwrap();
     let _odbc_ini = UserOdbcIni::new(&[("database", ":memory:"), ("session_init_sql_file", &path)]);
 
-    let (env, dbc) = alloc_connection();
+    let (env, dbc) = allocate_connection();
     check_not_utf8(driver_connect_dsn(dbc), dbc, SQL_HANDLE_DBC, "IM003");
     free_connection(env, dbc);
 }
@@ -649,7 +583,7 @@ fn sqlexecute_reads_parameter_arrays_at_buffer_length_strides() {
     const STRING_LEN: usize = 8;
     const BLOB_LEN: usize = 4;
     let (env, dbc) = driver_connect_to_database("Database=:memory:");
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     exec_sql(hstmt, "CREATE TABLE p (id INTEGER, s VARCHAR, b BLOB)");
 
     // column-wise arrays with elements of BufferLength bytes, smaller than the column size; the buffers are larger
@@ -666,14 +600,7 @@ fn sqlexecute_reads_parameter_arrays_at_buffer_length_strides() {
     let mut blob_indicators: [SQLLEN; SET_COUNT] = [1, 2, 3];
     let mut ids: [SQLINTEGER; SET_COUNT] = [1, 2, 3];
     unsafe {
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("INSERT INTO p VALUES (?, ?, ?)").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "INSERT INTO p VALUES (?, ?, ?)");
         execute_and_check!(
             "SQLSetStmtAttr (SQL_ATTR_PARAMSET_SIZE)",
             hstmt,
@@ -751,6 +678,6 @@ fn sqlexecute_reads_parameter_arrays_at_buffer_length_strides() {
     }
     data_check(hstmt, 1, "a:01,bb:0203,ccc:040506");
 
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }

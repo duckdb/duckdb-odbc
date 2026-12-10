@@ -5,58 +5,21 @@ const MAX_BUFFER_SIZE: usize = 100;
 
 #[test]
 fn test_binding_multiple_columsn_at_once() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    // Allocate a statement handle
+    let mut hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Create a table
-        execute_and_check!(
-            "SQLExecDirect (CREATE TABLE)",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "CREATE TABLE test_tbl (Column1 VARCHAR(100), Column2 VARCHAR(100))"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "CREATE TABLE test_tbl (Column1 VARCHAR(100), Column2 VARCHAR(100))",
         );
 
         // Free and re-allocate the statement handle to clear the statement
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+        close_and_free_statement(hstmt);
+        hstmt = alloc_statement(dbc);
 
         // Set the SQL_ATTR_PARAM_BIND_TYPE statement attribute to use column-wise binding.
         execute_and_check!(
@@ -152,14 +115,9 @@ fn test_binding_multiple_columsn_at_once() {
         );
 
         // Execute the statement
-        execute_and_check!(
-            "SQLExecDirect (INSERT)",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("INSERT INTO test_tbl (Column1, Column2) VALUES (?, ?)")
-                .as_mut_ptr(),
-            SQL_NTS
+            "INSERT INTO test_tbl (Column1, Column2) VALUES (?, ?)",
         );
 
         // Verify that the correct number of parameter sets were processed.
@@ -168,23 +126,10 @@ fn test_binding_multiple_columsn_at_once() {
         }
 
         // Close the cursor
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
+        close_cursor(hstmt);
 
         // Get the data back and verify it
-        execute_and_check!(
-            "SQLExecDirect (SELECT)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM test_tbl").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM test_tbl");
 
         loop {
             let ret = SQLFetch(hstmt);
@@ -219,14 +164,7 @@ fn test_binding_multiple_columsn_at_once() {
         }
 
         // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

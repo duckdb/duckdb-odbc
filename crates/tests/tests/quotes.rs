@@ -22,42 +22,24 @@ fn bind_param_and_execute(hstmt: SQLHSTMT, query: &str, param: &str, expected_re
             &mut len
         );
 
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(query).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, query);
 
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         for (i, expected) in expected_result.iter().enumerate() {
             data_check(hstmt, i as SQLUSMALLINT + 1, expected);
         }
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
+        close_cursor(hstmt);
     }
 }
 
 #[test]
 fn test_parameter_quoting_and_in_combination_with_special_characters() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
 
     // Check that the driver escapes quotes correctly
     bind_param_and_execute(
@@ -127,17 +109,8 @@ fn test_parameter_quoting_and_in_combination_with_special_characters() {
         &["1", "param", "2 $'s in an identifier"],
     );
 
-    unsafe {
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    // Free the statement handle
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }

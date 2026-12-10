@@ -4,30 +4,14 @@ use duckdb_odbc_tests::*;
 
 // SQL_DBMS_VER has to be the version the engine itself reports
 fn connect_and_get_library_version() -> (SQLHANDLE, SQLHANDLE, String) {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
     // The version according to the engine
     let mut expected_buf = vec![0u8; 64];
     let mut expected_len: SQLLEN = 0;
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT library_version FROM pragma_version()").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT library_version FROM pragma_version()");
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         execute_and_check!(
             "SQLGetData",
@@ -43,16 +27,7 @@ fn connect_and_get_library_version() -> (SQLHANDLE, SQLHANDLE, String) {
     }
     let expected = String::from_utf8_lossy(&expected_buf[..expected_len as usize]).into_owned();
     assert!(!expected.is_empty());
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
     (env, dbc, expected)
 }
 

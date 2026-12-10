@@ -18,54 +18,9 @@ fn fetch_count(hstmt: SQLHSTMT, query: &str) -> SQLBIGINT {
             size_of_val(&count) as SQLLEN,
             null_mut()
         );
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
+        close_cursor(hstmt);
     }
     count
-}
-
-fn alloc_stmt(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
-fn free_stmt(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
-}
-
-fn close_cursor(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
-    }
 }
 
 fn set_autocommit(dbc: SQLHANDLE, autocommit: SQLUINTEGER) {
@@ -98,35 +53,6 @@ fn end_tran(dbc: SQLHANDLE, completion_type: SQLSMALLINT) {
             completion_type
         );
     }
-}
-
-fn alloc_env_and_dbc() -> (SQLHANDLE, SQLHANDLE) {
-    let mut env: SQLHANDLE = null_mut();
-    let mut dbc: SQLHANDLE = null_mut();
-    unsafe {
-        assert_eq!(
-            SQLAllocHandle(SQL_HANDLE_ENV, null_mut(), &mut env),
-            SQL_SUCCESS
-        );
-        execute_and_check!(
-            "SQLSetEnvAttr",
-            null_mut(),
-            SQLSetEnvAttr,
-            env,
-            SQL_ATTR_ODBC_VERSION,
-            convert_to_sqlpointer(SQL_OV_ODBC3),
-            0
-        );
-        execute_and_check!(
-            "SQLAllocHandle (DBC)",
-            null_mut(),
-            SQLAllocHandle,
-            SQL_HANDLE_DBC,
-            env,
-            &mut dbc
-        );
-    }
-    (env, dbc)
 }
 
 fn free_env_and_dbc(env: SQLHANDLE, dbc: SQLHANDLE) {
@@ -182,8 +108,8 @@ fn test_connections_to_the_same_database_file_share_it() {
     let (env1, dbc1) = driver_connect_to_database(&conn_str);
     let (env2, dbc2) = driver_connect_to_database(&conn_str);
 
-    let hstmt1 = alloc_stmt(dbc1);
-    let hstmt2 = alloc_stmt(dbc2);
+    let hstmt1 = alloc_statement(dbc1);
+    let hstmt2 = alloc_statement(dbc2);
 
     // a table created through one connection is seen through the other
     exec_sql(
@@ -194,7 +120,7 @@ fn test_connections_to_the_same_database_file_share_it() {
     assert_eq!(fetch_count(hstmt2, "SELECT count(*) FROM shared"), 10);
 
     // a connection with a different configuration cannot share the database
-    let (env3, dbc3) = alloc_env_and_dbc();
+    let (env3, dbc3) = allocate_connection();
     let other_config = format!("{conn_str};threads=1");
     assert_eq!(driver_connect(dbc3, &other_config), SQL_ERROR);
     let mut state = String::new();
@@ -204,20 +130,20 @@ fn test_connections_to_the_same_database_file_share_it() {
     assert!(message.contains("different configuration"), "{message}");
     free_env_and_dbc(env3, dbc3);
 
-    free_stmt(hstmt1);
-    free_stmt(hstmt2);
+    free_statement(hstmt1);
+    free_statement(hstmt2);
     disconnect_from_database(env1, dbc1);
     disconnect_from_database(env2, dbc2);
 
     // once every connection is closed, the database can be opened with another configuration
     let (env3, dbc3) = driver_connect_to_database(&format!("{conn_str};access_mode=read_only"));
-    let hstmt3 = alloc_stmt(dbc3);
+    let hstmt3 = alloc_statement(dbc3);
     assert_eq!(fetch_count(hstmt3, "SELECT count(*) FROM shared"), 10);
     assert_eq!(
         exec_direct(hstmt3, "INSERT INTO shared VALUES (42)"),
         SQL_ERROR
     );
-    free_stmt(hstmt3);
+    free_statement(hstmt3);
     disconnect_from_database(env3, dbc3);
 }
 
@@ -230,9 +156,9 @@ fn test_concurrent_connections_to_several_database_files() {
     for i in 0..FILE_COUNT {
         conn_strs.push(format!("Database={}/concurrent{i}.db", tmpdir.path));
         let (env, dbc) = driver_connect_to_database(conn_strs.last().unwrap());
-        let hstmt = alloc_stmt(dbc);
+        let hstmt = alloc_statement(dbc);
         exec_sql(hstmt, "CREATE TABLE t (i INTEGER)");
-        free_stmt(hstmt);
+        free_statement(hstmt);
         disconnect_from_database(env, dbc);
     }
 
@@ -288,12 +214,12 @@ fn test_concurrent_connections_to_several_database_files() {
 
     // the connections to a file share one database: each sees the rows inserted through the others
     for connection in connections.iter().take(FILE_COUNT) {
-        let hstmt = alloc_stmt(connection.dbc);
+        let hstmt = alloc_statement(connection.dbc);
         assert_eq!(
             fetch_count(hstmt, "SELECT count(*) FROM t"),
             CONNECTIONS_PER_FILE as SQLBIGINT
         );
-        free_stmt(hstmt);
+        free_statement(hstmt);
     }
     for connection in &connections {
         disconnect_from_database(connection.env, connection.dbc);
@@ -304,8 +230,8 @@ fn test_concurrent_connections_to_several_database_files() {
 fn test_interleaving_statements_on_one_connection() {
     let (env, dbc) = driver_connect_to_database("");
 
-    let hstmt1 = alloc_stmt(dbc);
-    let hstmt2 = alloc_stmt(dbc);
+    let hstmt1 = alloc_statement(dbc);
+    let hstmt2 = alloc_statement(dbc);
 
     // a result of several chunks is read from while other statements run on the same connection
     exec_sql(hstmt1, "SELECT range AS i FROM range(10000)");
@@ -349,8 +275,8 @@ fn test_interleaving_statements_on_one_connection() {
     }
     assert_eq!(expected, 10000);
 
-    free_stmt(hstmt1);
-    free_stmt(hstmt2);
+    free_statement(hstmt1);
+    free_statement(hstmt2);
     disconnect_from_database(env, dbc);
 }
 
@@ -361,8 +287,8 @@ fn test_manual_commit_mode() {
 
     let (env1, dbc1) = driver_connect_to_database(&conn_str);
     let (env2, dbc2) = driver_connect_to_database(&conn_str);
-    let hstmt1 = alloc_stmt(dbc1);
-    let hstmt2 = alloc_stmt(dbc2);
+    let hstmt1 = alloc_statement(dbc1);
+    let hstmt2 = alloc_statement(dbc2);
     exec_sql(hstmt1, "CREATE TABLE tx (i INTEGER)");
     close_cursor(hstmt1);
 
@@ -396,8 +322,8 @@ fn test_manual_commit_mode() {
     set_autocommit(dbc1, SQL_AUTOCOMMIT_ON);
     assert_eq!(fetch_count(hstmt2, "SELECT count(*) FROM tx"), 3);
 
-    free_stmt(hstmt1);
-    free_stmt(hstmt2);
+    free_statement(hstmt1);
+    free_statement(hstmt2);
     disconnect_from_database(env1, dbc1);
     disconnect_from_database(env2, dbc2);
 }
@@ -419,9 +345,9 @@ fn test_manual_commit_mode_after_commented_or_failed_transaction_statements() {
     let (env1, dbc1) = driver_connect_to_database(&conn_str);
     let (env2, dbc2) = driver_connect_to_database(&conn_str);
     let (env3, dbc3) = driver_connect_to_database(&conn_str);
-    let hstmt1 = alloc_stmt(dbc1);
-    let hstmt2 = alloc_stmt(dbc2);
-    let hstmt3 = alloc_stmt(dbc3);
+    let hstmt1 = alloc_statement(dbc1);
+    let hstmt2 = alloc_statement(dbc2);
+    let hstmt3 = alloc_statement(dbc3);
     exec_sql(hstmt3, "CREATE TABLE tm (i INTEGER)");
     close_cursor(hstmt3);
     exec_sql(hstmt3, "CREATE TABLE conflict (i INTEGER PRIMARY KEY)");
@@ -479,7 +405,7 @@ fn test_manual_commit_mode_after_commented_or_failed_transaction_statements() {
     require_in_transaction(hstmt2, dbc2, hstmt3);
 
     for hstmt in [hstmt1, hstmt2, hstmt3] {
-        free_stmt(hstmt);
+        free_statement(hstmt);
     }
     disconnect_from_database(env1, dbc1);
     disconnect_from_database(env2, dbc2);
@@ -496,9 +422,9 @@ fn test_connecting_a_connected_handle() {
     assert_eq!(state, "08002");
 
     // the connection is still usable
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     assert_eq!(fetch_count(hstmt, "SELECT count(*) FROM range(3)"), 3);
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -506,7 +432,7 @@ fn test_connecting_a_connected_handle() {
 fn test_connections_with_equivalent_configurations_share_a_database() {
     let tmpdir = TempDirectory::new();
     let connect = |conn_str: &str| {
-        let (env, dbc) = alloc_env_and_dbc();
+        let (env, dbc) = allocate_connection();
         (env, dbc, driver_connect(dbc, conn_str))
     };
 
@@ -544,9 +470,9 @@ fn test_connecting_while_the_last_connection_to_a_database_closes_it() {
     let conn_str = format!("Database={}/reopen.db", tmpdir.path);
     {
         let (env, dbc) = driver_connect_to_database(&conn_str);
-        let hstmt = alloc_stmt(dbc);
+        let hstmt = alloc_statement(dbc);
         exec_sql(hstmt, "CREATE TABLE t (i INTEGER)");
-        free_stmt(hstmt);
+        free_statement(hstmt);
         disconnect_from_database(env, dbc);
     }
 
@@ -601,12 +527,12 @@ fn test_connecting_while_the_last_connection_to_a_database_closes_it() {
 
     // every row was written to the one database, and survives it being closed and reopened
     let (env, dbc) = driver_connect_to_database(&conn_str);
-    let hstmt = alloc_stmt(dbc);
+    let hstmt = alloc_statement(dbc);
     assert_eq!(
         fetch_count(hstmt, "SELECT count(*) FROM t"),
         (THREAD_COUNT * ITERATIONS) as SQLBIGINT
     );
-    free_stmt(hstmt);
+    free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -626,7 +552,7 @@ fn test_sharing_a_database_requires_the_same_runtime_options() {
     ));
 
     // another value: refused
-    let (env3, dbc3) = alloc_env_and_dbc();
+    let (env3, dbc3) = allocate_connection();
     let conn_str = format!("{database};allowed_directories=['{}/other']", tmpdir.path);
     assert_eq!(driver_connect(dbc3, &conn_str), SQL_ERROR);
     let mut state = String::new();

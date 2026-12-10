@@ -16,17 +16,9 @@ struct Fixture {
 
 fn set_up() -> Fixture {
     let hello_bg_utf8_str = std::str::from_utf8(&HELLO_BG_UTF8).unwrap();
-    let mut hstmt: SQLHSTMT = null_mut();
     let (env, dbc) = connect_to_database();
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
         execute_and_check!(
             "SQLExecuteDirectW",
             hstmt,
@@ -62,16 +54,7 @@ fn get_ird(fixture: &Fixture) -> SQLHDESC {
 
 fn tear_down(fixture: Fixture) {
     let hstmt = fixture.hstmt;
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
     disconnect_from_database(fixture.env, fixture.dbc);
 }
 

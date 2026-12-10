@@ -45,46 +45,16 @@ fn create_table(
     create_sql: &str,
     inserts: impl Iterator<Item = String>,
 ) {
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(drop_sql).as_mut_ptr(),
-            SQL_NTS
-        );
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(create_sql).as_mut_ptr(),
-            SQL_NTS
-        );
-        for insert in inserts {
-            execute_and_check!(
-                "SQLExecDirect (INSERT)",
-                hstmt,
-                SQLExecDirect,
-                hstmt,
-                convert_to_sqlchar(&insert).as_mut_ptr(),
-                SQL_NTS
-            );
-        }
+    exec_sql(hstmt, drop_sql);
+    exec_sql(hstmt, create_sql);
+    for insert in inserts {
+        exec_sql(hstmt, &insert);
     }
 }
 
 fn select_and_fetch(hstmt: SQLHSTMT, query: &str) {
     unsafe {
-        execute_and_check!(
-            "SQLExecDirect (SELECT)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(query).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, query);
         execute_and_check!(
             "SQLFetchScroll",
             hstmt,
@@ -96,34 +66,6 @@ fn select_and_fetch(hstmt: SQLHSTMT, query: &str) {
     }
 }
 
-fn free_statement(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
-}
-
-fn allocate_statement(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
 fn row_succeeded(status: SQLUSMALLINT) -> bool {
     status == SQL_ROW_SUCCESS || status == SQL_ROW_SUCCESS_WITH_INFO
 }
@@ -131,7 +73,7 @@ fn row_succeeded(status: SQLUSMALLINT) -> bool {
 #[test]
 fn test_column_wise_fetch_of_timestamp_array_binding() {
     let (env, dbc) = connect_to_database();
-    let hstmt = allocate_statement(dbc);
+    let hstmt = alloc_statement(dbc);
 
     create_table(
         hstmt,
@@ -182,14 +124,14 @@ fn test_column_wise_fetch_of_timestamp_array_binding() {
         }
     }
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn test_column_wise_fetch_of_date_array_binding() {
     let (env, dbc) = connect_to_database();
-    let hstmt = allocate_statement(dbc);
+    let hstmt = alloc_statement(dbc);
 
     create_table(
         hstmt,
@@ -238,14 +180,14 @@ fn test_column_wise_fetch_of_date_array_binding() {
         }
     }
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn test_column_wise_fetch_of_time_array_binding() {
     let (env, dbc) = connect_to_database();
-    let hstmt = allocate_statement(dbc);
+    let hstmt = alloc_statement(dbc);
 
     create_table(
         hstmt,
@@ -293,14 +235,14 @@ fn test_column_wise_fetch_of_time_array_binding() {
         }
     }
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn test_column_wise_fetch_of_interval_month_array_binding() {
     let (env, dbc) = connect_to_database();
-    let hstmt = allocate_statement(dbc);
+    let hstmt = alloc_statement(dbc);
 
     const ROWS: usize = 12;
     let mut interval_array = [SQL_INTERVAL_STRUCT::default(); ROWS];
@@ -344,14 +286,14 @@ fn test_column_wise_fetch_of_interval_month_array_binding() {
         }
     }
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn test_column_wise_fetch_of_interval_minutes_array_binding() {
     let (env, dbc) = connect_to_database();
-    let hstmt = allocate_statement(dbc);
+    let hstmt = alloc_statement(dbc);
 
     const ROWS: usize = 10;
     let mut interval_array = [SQL_INTERVAL_STRUCT::default(); ROWS];
@@ -398,6 +340,6 @@ fn test_column_wise_fetch_of_interval_minutes_array_binding() {
         }
     }
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }

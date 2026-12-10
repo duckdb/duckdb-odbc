@@ -7,39 +7,15 @@ struct Handles {
 }
 
 fn get_data_ready(value: &str) -> Handles {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
     let mut value_buf = convert_to_sqlchar(value);
     let mut param_len = value.len() as SQLLEN;
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+        exec_sql(hstmt, "CREATE TABLE longdata_test (col1 VARCHAR)");
 
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("CREATE TABLE longdata_test (col1 VARCHAR)").as_mut_ptr(),
-            SQL_NTS
-        );
-
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("INSERT INTO longdata_test VALUES (?)").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "INSERT INTO longdata_test VALUES (?)");
 
         execute_and_check!(
             "SQLBindParameter",
@@ -59,14 +35,7 @@ fn get_data_ready(value: &str) -> Handles {
 
         execute_and_check!("SQLExecute", hstmt, SQLExecute, hstmt);
 
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM longdata_test").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM longdata_test");
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
     }
     Handles { env, dbc, hstmt }
@@ -74,16 +43,7 @@ fn get_data_ready(value: &str) -> Handles {
 
 fn clean_up(handles: Handles) {
     let hstmt = handles.hstmt;
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
     disconnect_from_database(handles.env, handles.dbc);
 }
 

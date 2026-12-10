@@ -2,42 +2,13 @@ use std::ptr::null_mut;
 
 use duckdb_odbc_tests::*;
 
-fn allocate_env_and_dbc() -> (SQLHANDLE, SQLHANDLE) {
-    let mut env: SQLHANDLE = null_mut();
-    let mut dbc: SQLHANDLE = null_mut();
-    unsafe {
-        let ret = SQLAllocHandle(SQL_HANDLE_ENV, null_mut(), &mut env);
-        assert_eq!(ret, SQL_SUCCESS);
-
-        execute_and_check!(
-            "SQLSetEnvAttr (SQL_ATTR_ODBC_VERSION ODBC3)",
-            null_mut(),
-            SQLSetEnvAttr,
-            env,
-            SQL_ATTR_ODBC_VERSION,
-            convert_to_sqlpointer(SQL_OV_ODBC3),
-            0
-        );
-
-        execute_and_check!(
-            "SQLAllocHandle (DBC)",
-            null_mut(),
-            SQLAllocHandle,
-            SQL_HANDLE_DBC,
-            env,
-            &mut dbc
-        );
-    }
-    (env, dbc)
-}
-
 // Connect to database using SQLDriverConnect without a DSN
 fn connect_without_dsn() -> (SQLHANDLE, SQLHANDLE) {
     let conn_str = "";
     let mut str = [0 as SQLCHAR; 1024];
     let mut strl: SQLSMALLINT = 0;
 
-    let (env, dbc) = allocate_env_and_dbc();
+    let (env, dbc) = allocate_connection();
     unsafe {
         execute_and_check!(
             "SQLDriverConnect",
@@ -70,7 +41,7 @@ fn connect_with_power_query_sdk() -> (SQLHANDLE, SQLHANDLE) {
     let mut out_str_vec = vec![0 as SQLCHAR; 1024];
     let mut out_str_len: SQLSMALLINT = 0;
 
-    let (env, dbc) = allocate_env_and_dbc();
+    let (env, dbc) = allocate_connection();
     unsafe {
         execute_and_check!(
             "SQLDriverConnect",
@@ -99,7 +70,7 @@ fn connect_with_power_query_sdk_wide() -> (SQLHANDLE, SQLHANDLE) {
     let mut wstr = [0 as SQLWCHAR; 1024];
     let mut wstr_len: SQLSMALLINT = 0;
 
-    let (env, dbc) = allocate_env_and_dbc();
+    let (env, dbc) = allocate_connection();
     unsafe {
         execute_and_check!(
             "SQLDriverConnectW",
@@ -131,7 +102,7 @@ fn connect_with_incorrect_param(param: &str) {
     let mut str = [0 as SQLCHAR; 1024];
     let mut strl: SQLSMALLINT = 0;
 
-    let (env, dbc) = allocate_env_and_dbc();
+    let (env, dbc) = allocate_connection();
     let ret = unsafe {
         SQLDriverConnect(
             dbc,
@@ -253,25 +224,10 @@ fn test_setting_configs() {
 }
 
 fn check_worker_threads(dbc: SQLHANDLE, expected_threads_count: usize) {
-    let mut hstmt: SQLHSTMT = null_mut();
     let mut fetched: u64 = u64::MAX;
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-        execute_and_check!(
-            "SQLExecDirect (worker_threads)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT current_setting('worker_threads')").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT current_setting('worker_threads')");
         execute_and_check!("SQLFetch (worker_threads)", hstmt, SQLFetch, hstmt);
         execute_and_check!(
             "SQLGetData (worker_threads)",
@@ -285,48 +241,19 @@ fn check_worker_threads(dbc: SQLHANDLE, expected_threads_count: usize) {
             null_mut()
         );
         assert_eq!(fetched, expected_threads_count as u64);
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 }
 
 fn check_user_agent(dbc: SQLHANDLE, query: &str) {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
-        execute_and_check!(
-            "SQLExecDirect (get user_agent)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(query).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, query);
 
         execute_and_check!("SQLFetch (get user_agent)", hstmt, SQLFetch, hstmt);
         data_check(hstmt, 1, "true");
 
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        free_statement(hstmt);
     }
 }
 
@@ -401,46 +328,16 @@ fn test_user_agent_named_database_custom_useragent() {
 fn connect_with_named_file_disconnect_and_reconnect() {
     let tmpdir = TempDirectory::new();
     let connection_string = format!("Database={}/test_odbc_named.db", tmpdir.path);
-    let mut hstmt: SQLHANDLE = SQL_NULL_HSTMT;
 
     let (env, dbc) = driver_connect_to_database(&connection_string);
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+        exec_sql(hstmt, "CREATE OR REPLACE TABLE test_table (a INTEGER)");
 
-        execute_and_check!(
-            "SQLExecDirect (create table)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("CREATE OR REPLACE TABLE test_table (a INTEGER)").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "INSERT INTO test_table VALUES (1)");
 
-        execute_and_check!(
-            "SQLExecDirect (insert row)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("INSERT INTO test_table VALUES (1)").as_mut_ptr(),
-            SQL_NTS
-        );
-
-        execute_and_check!(
-            "SQLExecDirect (select row)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM test_table").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM test_table");
 
         execute_and_check!("SQLFetch (select row)", hstmt, SQLFetch, hstmt);
     }
@@ -452,25 +349,9 @@ fn connect_with_named_file_disconnect_and_reconnect() {
     // Reconnect to the database
     let (env, dbc) = driver_connect_to_database(&connection_string);
 
-    hstmt = SQL_NULL_HSTMT;
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
-        execute_and_check!(
-            "SQLExecDirect (select row)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM test_table").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM test_table");
 
         execute_and_check!("SQLFetch (select row)", hstmt, SQLFetch, hstmt);
     }

@@ -30,38 +30,21 @@ fn utf16_length(buffer: &[SQLWCHAR]) -> usize {
 
 #[test]
 fn test_general_sqlcolattribute_descriptor_information_for_a_column() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Get column attributes of a simple query
-        execute_and_check!(
-            "SQLExectDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT \
+            "SELECT \
                  '1'::int AS intcol, \
                  'foobar'::text AS textcol, \
                  'varchar string'::varchar as varcharcol, \
                  ''::varchar as empty_varchar_col, \
                  'varchar-5-col'::varchar(5) as varchar5col, \
                  gen_random_uuid() as uuidcol, \
-                 '5 days'::interval day to second"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+                 '5 days'::interval day to second",
         );
 
         let mut num_cols: SQLSMALLINT = 0;
@@ -236,34 +219,13 @@ fn test_general_sqlcolattribute_descriptor_information_for_a_column() {
         assert_eq!(ret, SQL_ERROR);
 
         // The base table name of a statement that is not a SELECT is an error
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("CREATE TABLE test (a INTEGER, b INTEGER)").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "CREATE TABLE test (a INTEGER, b INTEGER)");
         expect_error(hstmt, SQL_DESC_BASE_TABLE_NAME);
 
         // SQLColAttribute on a prepared statement succeeds, but the value is undefined
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("create table colattrfoo(col1 int, col2 varchar(20))").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "create table colattrfoo(col1 int, col2 varchar(20))");
 
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("select * From colattrfoo").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "select * From colattrfoo");
 
         let mut fixed_prec_scale: SQLLEN = NOT_WRITTEN;
         execute_and_check!(
@@ -279,14 +241,7 @@ fn test_general_sqlcolattribute_descriptor_information_for_a_column() {
             &mut fixed_prec_scale
         );
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -294,34 +249,17 @@ fn test_general_sqlcolattribute_descriptor_information_for_a_column() {
 
 #[test]
 fn test_sqlcolattribute_with_unicode_column_name() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         let hello_bg_utf8: Vec<SQLCHAR> = vec![
             0xd0, 0x97, 0xd0, 0xb4, 0xd1, 0x80, 0xd0, 0xb0, 0xd0, 0xb2, 0xd0, 0xb5, 0xd0, 0xb9,
             0xd1, 0x82, 0xd0, 0xb5,
         ];
         let hello_bg_utf8_str = String::from_utf8(hello_bg_utf8).unwrap();
 
-        execute_and_check!(
-            "SQLExectDirectW",
-            hstmt,
-            SQLExecDirectW,
-            hstmt,
-            convert_to_sqlwchar_nts(&format!("SELECT 42 as \"{hello_bg_utf8_str}\"")).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql_wide(hstmt, &format!("SELECT 42 as \"{hello_bg_utf8_str}\""));
 
         // Check column name UTF-16
         let mut col_name_utf16 = vec![0 as SQLWCHAR; 64];
@@ -369,14 +307,7 @@ fn test_sqlcolattribute_with_unicode_column_name() {
         let col_name_utf8_str = String::from_utf8_lossy(&col_name_utf8[..utf8_len_calculated]);
         assert_eq!(col_name_utf8_str, hello_bg_utf8_str);
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

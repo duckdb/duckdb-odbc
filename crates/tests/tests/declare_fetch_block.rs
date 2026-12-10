@@ -10,31 +10,15 @@ enum Size {
 }
 
 fn temporary_table(hstmt: SQLHSTMT, s: Size) {
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirect (CREATE TABLE)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("CREATE TEMPORARY TABLE test (id int4 primary key)").as_mut_ptr(),
-            SQL_NTS
-        );
+    exec_sql(hstmt, "CREATE TEMPORARY TABLE test (id int4 primary key)");
 
-        // Insert S size rows
-        for i in 0..TABLE_SIZE[s as usize] {
-            let query = format!("INSERT INTO test VALUES ({i})");
-            execute_and_check!(
-                "SQLExecDirect (INSERT)",
-                hstmt,
-                SQLExecDirect,
-                hstmt,
-                convert_to_sqlchar(&query).as_mut_ptr(),
-                SQL_NTS
-            );
-        }
-
-        execute_and_check!("SQLFreeStmt(CLOSE)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
+    // Insert S size rows
+    for i in 0..TABLE_SIZE[s as usize] {
+        let query = format!("INSERT INTO test VALUES ({i})");
+        exec_sql(hstmt, &query);
     }
+
+    close_cursor(hstmt);
 }
 
 fn block_cursor(hstmt: SQLHSTMT, s: Size, id: *mut SQLINTEGER, id_ind: *mut SQLLEN) {
@@ -77,14 +61,7 @@ fn block_cursor(hstmt: SQLHSTMT, s: Size, id: *mut SQLINTEGER, id_ind: *mut SQLL
         );
 
         // Execute the query
-        execute_and_check!(
-            "SQLExecDirect (SELECT)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM test").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM test");
 
         let expected_rows_fetched = if s == Size::Small { 2 } else { 8 };
 
@@ -102,7 +79,7 @@ fn block_cursor(hstmt: SQLHSTMT, s: Size, id: *mut SQLINTEGER, id_ind: *mut SQLL
         let ret = SQLFetch(hstmt);
         assert_eq!(ret, SQL_NO_DATA);
 
-        execute_and_check!("SQLFreeStmt(CLOSE)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
+        close_cursor(hstmt);
     }
 }
 
@@ -176,14 +153,7 @@ fn scroll_next(hstmt: SQLHSTMT, s: Size) {
         assert_eq!(ret, SQL_SUCCESS_WITH_INFO);
 
         // Execute the query
-        execute_and_check!(
-            "SQLExecDirect (SELECT)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM test").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM test");
 
         // Fetch results using SQLFetchScroll
         for _ in 0..2 {
@@ -195,7 +165,7 @@ fn scroll_next(hstmt: SQLHSTMT, s: Size) {
         }
 
         // Close the cursor
-        execute_and_check!("SQLFreeStmt(CLOSE)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
+        close_cursor(hstmt);
         // Unbind the columns
         execute_and_check!("SQLFreeStmt(UNBIND)", hstmt, SQLFreeStmt, hstmt, SQL_UNBIND);
     }
@@ -215,14 +185,7 @@ fn fetch_absolute(hstmt: SQLHSTMT, s: Size) {
             0
         );
 
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM test").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM test");
 
         // Fetch beyond the last row, should return SQL_NO_DATA
         let ret = SQLFetchScroll(
@@ -266,30 +229,19 @@ fn fetch_absolute(hstmt: SQLHSTMT, s: Size) {
         assert_eq!(id, TABLE_SIZE[s as usize]);
 
         // Close the cursor
-        execute_and_check!("SQLFreeStmt(CLOSE)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
+        close_cursor(hstmt);
     }
 }
 
 #[test]
 fn test_using_sqlfetchscroll_with_different_orientations() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Perform the tests for both SMALL and LARGE tables
     for size in [Size::Small, Size::Large] {
         // Connect to the database using SQLConnect
         let (env, dbc) = connect_to_database();
 
-        unsafe {
-            // Allocate a statement handle
-            execute_and_check!(
-                "SQLAllocHandle (HSTMT)",
-                hstmt,
-                SQLAllocHandle,
-                SQL_HANDLE_STMT,
-                dbc,
-                &mut hstmt
-            );
-        }
+        // Allocate a statement handle
+        let hstmt = alloc_statement(dbc);
 
         // Create a temporary table and insert size[i] rows
         temporary_table(hstmt, size);
@@ -308,17 +260,8 @@ fn test_using_sqlfetchscroll_with_different_orientations() {
         drop(id);
         drop(id_ind);
 
-        unsafe {
-            // Free the statement handle
-            execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-            execute_and_check!(
-                "SQLFreeHandle (HSTMT)",
-                hstmt,
-                SQLFreeHandle,
-                SQL_HANDLE_STMT,
-                hstmt
-            );
-        }
+        // Free the statement handle
+        close_and_free_statement(hstmt);
 
         disconnect_from_database(env, dbc);
     }

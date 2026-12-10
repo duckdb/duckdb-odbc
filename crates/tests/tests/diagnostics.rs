@@ -4,22 +4,12 @@ use duckdb_odbc_tests::*;
 
 #[test]
 fn test_sqlgetdiagrec_returns_diagnostic_record() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // TEST 1: Execute a query that will fail and check the diagnostics
         let ret = SQLExecDirect(
             hstmt,
@@ -118,14 +108,7 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
         assert_eq!(first_endtran_message.len(), text_length as usize);
 
         // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -133,22 +116,12 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
 
 #[test]
 fn test_sqlgetdiagrec_with_a_truncated_message() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // The binder error lists all candidate functions, so the message is longer than SQL_MAX_MESSAGE_LENGTH
         let ret = SQLExecDirect(
             hstmt,
@@ -301,14 +274,7 @@ fn test_sqlgetdiagrec_with_a_truncated_message() {
         assert_eq!(diag_number, 1);
 
         // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

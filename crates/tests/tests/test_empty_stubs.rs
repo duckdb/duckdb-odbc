@@ -31,22 +31,12 @@ fn check_empty(hstmt: SQLHSTMT, expected_col_count: SQLSMALLINT) {
 // * SQLStatistics and SQLStatisticsW
 #[test]
 fn test_empty_stubs_should_return_empty_result() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // SQLPrimaryKeys
         execute_and_check!(
             "SQLPrimaryKeys",
@@ -318,14 +308,7 @@ fn test_empty_stubs_should_return_empty_result() {
         check_empty(hstmt, 13);
 
         // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     // Disconnect from the database
@@ -354,8 +337,6 @@ fn check_for_error_and_diagnostic_record(
 // * SQLSetPos
 #[test]
 fn test_empty_stubs_should_return_error() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
@@ -432,14 +413,7 @@ fn test_empty_stubs_should_return_error() {
         }
 
         // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+        let hstmt = alloc_statement(dbc);
 
         {
             // SQLBulkOperations
@@ -454,14 +428,7 @@ fn test_empty_stubs_should_return_error() {
         }
 
         // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

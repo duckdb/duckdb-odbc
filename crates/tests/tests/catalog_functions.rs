@@ -357,20 +357,6 @@ fn test_sql_tables_system_table(hstmt: SQLHSTMT) {
 }
 
 #[track_caller]
-fn exec_sql_wide(hstmt: SQLHSTMT, msg: &str, query: &str) {
-    unsafe {
-        execute_and_check!(
-            msg,
-            hstmt,
-            SQLExecDirectW,
-            hstmt,
-            convert_to_sqlwchar_nts(query).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
-}
-
-#[track_caller]
 fn fetch_and_check_wide(hstmt: SQLHSTMT, expected: &[(SQLUSMALLINT, &str)]) {
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -382,25 +368,13 @@ fn fetch_and_check_wide(hstmt: SQLHSTMT, expected: &[(SQLUSMALLINT, &str)]) {
 
 fn test_sql_tables_catalog(hstmt: SQLHSTMT) {
     // Prepare 2 catalogs with tables
-    exec_sql_wide(hstmt, "SQLExecDirectW", "CREATE TABLE tab0(col1 INT)");
-    exec_sql_wide(hstmt, "SQLExecDirectW", "ATTACH ':memory:' as mem1db");
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW",
-        "CREATE TABLE mem1db.tab1(col1 INT)",
-    );
-    exec_sql_wide(hstmt, "SQLExecDirectW", "ATTACH ':memory:' as mem2db");
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW",
-        "CREATE TABLE mem2db.tab2(col2 INT)",
-    );
+    exec_sql_wide(hstmt, "CREATE TABLE tab0(col1 INT)");
+    exec_sql_wide(hstmt, "ATTACH ':memory:' as mem1db");
+    exec_sql_wide(hstmt, "CREATE TABLE mem1db.tab1(col1 INT)");
+    exec_sql_wide(hstmt, "ATTACH ':memory:' as mem2db");
+    exec_sql_wide(hstmt, "CREATE TABLE mem2db.tab2(col2 INT)");
     // Mimic DuckLate catalog that has '__ducklake_metadata_<db_name>' naming
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW",
-        "ATTACH ':memory:' as __ducklake_metadata_foo",
-    );
+    exec_sql_wide(hstmt, "ATTACH ':memory:' as __ducklake_metadata_foo");
 
     unsafe {
         // List catalogs without passing the length
@@ -481,10 +455,10 @@ fn test_sql_tables_catalog(hstmt: SQLHSTMT) {
     }
 
     // Clean up
-    exec_sql_wide(hstmt, "SQLExecDirectW", "DETACH __ducklake_metadata_foo");
-    exec_sql_wide(hstmt, "SQLExecDirectW", "DETACH mem2db");
-    exec_sql_wide(hstmt, "SQLExecDirectW", "DETACH mem1db");
-    exec_sql_wide(hstmt, "SQLExecDirectW", "DROP TABLE tab0");
+    exec_sql_wide(hstmt, "DETACH __ducklake_metadata_foo");
+    exec_sql_wide(hstmt, "DETACH mem2db");
+    exec_sql_wide(hstmt, "DETACH mem1db");
+    exec_sql_wide(hstmt, "DROP TABLE tab0");
 }
 
 fn test_sql_tables_types(hstmt: SQLHSTMT) {
@@ -511,7 +485,7 @@ fn test_sql_tables_types(hstmt: SQLHSTMT) {
 
 fn test_sql_tables_unicode(hstmt: SQLHSTMT) {
     let query = "CREATE TABLE tab_unicode_🦆 (col_🦆 INT)";
-    exec_sql_wide(hstmt, "SQLExecDirectW (CREATE TABLE)", query);
+    exec_sql_wide(hstmt, query);
     unsafe {
         execute_and_check!(
             "SQLTablesW",
@@ -530,11 +504,7 @@ fn test_sql_tables_unicode(hstmt: SQLHSTMT) {
         fetch_and_check_wide(hstmt, &[(3, "tab_unicode_🦆")]);
         assert_eq!(SQLFetch(hstmt), SQL_NO_DATA);
     }
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW (DROP TABLE)",
-        "DROP TABLE tab_unicode_🦆",
-    );
+    exec_sql_wide(hstmt, "DROP TABLE tab_unicode_🦆");
 }
 
 fn test_sql_columns(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>) {
@@ -650,7 +620,7 @@ fn test_sql_columns(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>)
 
 fn test_sql_columns_unicode(hstmt: SQLHSTMT) {
     let query = "CREATE TABLE tab_unicode_🦆 (col_🦆 INT)";
-    exec_sql_wide(hstmt, "SQLExecDirectW (CREATE TABLE)", query);
+    exec_sql_wide(hstmt, query);
     unsafe {
         execute_and_check!(
             "SQLTablesW",
@@ -683,45 +653,22 @@ fn test_sql_columns_unicode(hstmt: SQLHSTMT) {
         fetch_and_check_wide(hstmt, &[(3, "tab_unicode_🦆"), (4, "col_🦆")]);
         assert_eq!(SQLFetch(hstmt), SQL_NO_DATA);
     }
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW (DROP TABLE)",
-        "DROP TABLE tab_unicode_🦆",
-    );
+    exec_sql_wide(hstmt, "DROP TABLE tab_unicode_🦆");
 }
 
 #[test]
 fn test_catalog_functions_sqlgettypeinfo_sqltables_sqlcolumns_sqlgetinfo() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let types_map = initialize_type_column_size_map();
 
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+    let hstmt = alloc_statement(dbc);
+    // Initializes the database with dummy data
+    initialize_database(hstmt);
 
-        // Initializes the database with dummy data
-        initialize_database(hstmt);
-
-        // Drop the test table if it exists
-        execute_and_check!(
-            "SQLExecDirect (DROP TABLE)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("DROP TABLE IF EXISTS test_table").as_mut_ptr(),
-            SQL_NTS
-        );
-    }
+    // Drop the test table if it exists
+    exec_sql(hstmt, "DROP TABLE IF EXISTS test_table");
 
     // Check for SQLGetTypeInfo
     test_get_type_info(hstmt, &types_map);
@@ -789,14 +736,7 @@ fn test_catalog_functions_sqlgettypeinfo_sqltables_sqlcolumns_sqlgetinfo() {
         assert_eq!(2, oac_val_len);
 
         // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     // Disconnect from the database
@@ -833,8 +773,6 @@ fn check_columns_data_types(
 // SQLDescribeCol
 #[test]
 fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
@@ -880,39 +818,17 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
     let mut data_type_w: SQLINTEGER = 0;
     let mut len_or_ind_ptr_w: SQLLEN = 0;
 
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Create a table with different SQL types
-        execute_and_check!(
-            "SQLExecDirect (CREATE TABLE)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(&query).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, &query);
 
         // Insert data into the table
-        execute_and_check!(
-            "SQLExecDirect (INSERT INTO)",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "INSERT INTO test_table VALUES ('a', 1, 2, 3.14, 3.14159, true, 1, 10000000000, 'blob', \
-                 '2021-01-01', '12:00:00')"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "INSERT INTO test_table VALUES ('a', 1, 2, 3.14, 3.14159, true, 1, 10000000000, 'blob', \
+                 '2021-01-01', '12:00:00')",
         );
 
         // Call SQLColumns to get the columns of the test_table
@@ -1013,14 +929,7 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
 
         // Use SQLDescribeCol to assert that the data type is the same for each column
         // Select * from the table
-        execute_and_check!(
-            "SQLExecDirect (SELECT *)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM test_table").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM test_table");
 
         // Fetch the results
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -1041,17 +950,8 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         );
     }
 
-    unsafe {
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    // Free the statement handle
+    close_and_free_statement(hstmt);
 
     // Disconnect from the database
     disconnect_from_database(env, dbc);

@@ -62,7 +62,7 @@ fn test_numeric_params(
 
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         data_check(hstmt, 1, expected);
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
+        close_cursor(hstmt);
     }
 }
 
@@ -93,14 +93,7 @@ fn test_numeric_result(
 
     let query = format!("SELECT '{num_str}'::numeric({precision},{scale})");
     unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(&query).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, &query);
 
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         execute_and_check!(
@@ -127,105 +120,51 @@ fn test_numeric_result(
 
 #[test]
 fn test_numeric_limits_and_conversion() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
+    // Test 25.212 with default precision and scale
+    prepare(hstmt, "SELECT ?::numeric");
+    test_numeric_params(hstmt, 1, "7C62", 5, 3, "25.212");
 
-        // Test 25.212 with default precision and scale
-        execute_and_check!(
-            "SQLPrepare (?::numeric)",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::numeric").as_mut_ptr(),
-            SQL_NTS
-        );
-        test_numeric_params(hstmt, 1, "7C62", 5, 3, "25.212");
+    // Test 0 (negative and positive) with precision 1 and scale 0
+    prepare(hstmt, "SELECT ?::numeric(1,0)");
+    test_numeric_params(hstmt, 1, "00", 1, 0, "0");
+    test_numeric_params(hstmt, 0, "00", 1, 0, "0");
 
-        // Test 0 (negative and positive) with precision 1 and scale 0
-        execute_and_check!(
-            "SQLPrepare (?::numeric(1,0))",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::numeric(1,0)").as_mut_ptr(),
-            SQL_NTS
-        );
-        test_numeric_params(hstmt, 1, "00", 1, 0, "0");
-        test_numeric_params(hstmt, 0, "00", 1, 0, "0");
+    // Test 1 (negative and positive) with precision 1 and scale 0
+    prepare(hstmt, "SELECT ?::numeric(1,0)");
+    test_numeric_params(hstmt, 1, "01", 1, 0, "1");
+    test_numeric_params(hstmt, 0, "01", 1, 0, "-1");
 
-        // Test 1 (negative and positive) with precision 1 and scale 0
-        execute_and_check!(
-            "SQLPrepare (?::numeric(1,0))",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::numeric(1,0)").as_mut_ptr(),
-            SQL_NTS
-        );
-        test_numeric_params(hstmt, 1, "01", 1, 0, "1");
-        test_numeric_params(hstmt, 0, "01", 1, 0, "-1");
+    // Test 7.70 (negative and positive) with precision 3 and scale 2
+    prepare(hstmt, "SELECT ?::numeric(3,2)");
+    test_numeric_params(hstmt, 1, "0203", 3, 2, "7.70");
+    test_numeric_params(hstmt, 0, "0203", 3, 2, "-7.70");
 
-        // Test 7.70 (negative and positive) with precision 3 and scale 2
-        execute_and_check!(
-            "SQLPrepare (?::numeric(3,2))",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::numeric(3,2)").as_mut_ptr(),
-            SQL_NTS
-        );
-        test_numeric_params(hstmt, 1, "0203", 3, 2, "7.70");
-        test_numeric_params(hstmt, 0, "0203", 3, 2, "-7.70");
+    // Test 12345678901234567890123456789012345678 with precision 38 and scale 0
+    prepare(hstmt, "SELECT ?::numeric(38,0)");
+    test_numeric_params(
+        hstmt,
+        1,
+        "4EF338DE509049C4133302F0F6B04909",
+        38,
+        0,
+        "12345678901234567890123456789012345678",
+    );
 
-        // Test 12345678901234567890123456789012345678 with precision 38 and scale 0
-        execute_and_check!(
-            "SQLPrepare (?::numeric(38,0))",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::numeric(38,0)").as_mut_ptr(),
-            SQL_NTS
-        );
-        test_numeric_params(
-            hstmt,
-            1,
-            "4EF338DE509049C4133302F0F6B04909",
-            38,
-            0,
-            "12345678901234567890123456789012345678",
-        );
-
-        // Test -1234567890123456789.12345 with precision 24 and scale 5 (tests hugeint_t path with negative)
-        execute_and_check!(
-            "SQLPrepare (?::numeric(24,5))",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::numeric(24,5)").as_mut_ptr(),
-            SQL_NTS
-        );
-        test_numeric_params(
-            hstmt,
-            0,
-            "59DB966CA0101F9B241A",
-            24,
-            5,
-            "-1234567890123456789.12345",
-        );
-    }
+    // Test -1234567890123456789.12345 with precision 24 and scale 5 (tests hugeint_t path with negative)
+    prepare(hstmt, "SELECT ?::numeric(24,5)");
+    test_numeric_params(
+        hstmt,
+        0,
+        "59DB966CA0101F9B241A",
+        24,
+        5,
+        "-1234567890123456789.12345",
+    );
 
     // Test setting numeric struct within the application
     test_numeric_result(hstmt, "25.212", "7C62000000000000", 18, 3, 18, 3, 1);
@@ -267,39 +206,19 @@ fn test_numeric_limits_and_conversion() {
         0,
     );
 
-    unsafe {
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    // Free the statement handle
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn test_sql_c_numeric_result_with_zero_fractional_part() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
+    // Allocate a statement handle
+    let hstmt = alloc_statement(dbc);
 
     // val must hold the unscaled value at the column scale, trailing zeros must not be stripped
     test_numeric_result(hstmt, "60.00", "7017000000000000", 18, 2, 18, 2, 1);
@@ -337,17 +256,10 @@ fn test_sql_c_numeric_result_with_zero_fractional_part() {
 
     unsafe {
         // Same column fetched as SQL_C_CHAR and SQL_C_NUMERIC must decode to the same value
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT d FROM (VALUES (60.00::DECIMAL(18,2)), (0.60), (60.10), (1.00), (100.00), (12.34), \
-                 (-60.00)) t(d)"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "SELECT d FROM (VALUES (60.00::DECIMAL(18,2)), (0.60), (60.10), (1.00), (100.00), (12.34), \
+                 (-60.00)) t(d)",
         );
         let mut rows = 0;
         while SQLFetch(hstmt) == SQL_SUCCESS {
@@ -395,14 +307,7 @@ fn test_sql_c_numeric_result_with_zero_fractional_part() {
         assert_eq!(rows, 7);
 
         // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

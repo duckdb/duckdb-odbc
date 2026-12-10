@@ -17,70 +17,18 @@ fn utf16_length(buffer: &[SQLWCHAR]) -> usize {
         .unwrap_or(buffer.len())
 }
 
-fn alloc_statement(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
-fn free_statement(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
-}
-
-fn exec_direct(msg: &str, hstmt: SQLHSTMT, query: &str) {
-    unsafe {
-        execute_and_check!(
-            msg,
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(query).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
-}
-
 #[test]
 fn test_sqlbindparameter_with_wvarchar_type() {
     let (env, dbc) = connect_to_database();
     let hstmt = alloc_statement(dbc);
 
-    exec_direct(
-        "SQLExecDirect",
-        hstmt,
-        "CREATE TABLE widechar_bind_test (col1 VARCHAR)",
-    );
+    exec_sql(hstmt, "CREATE TABLE widechar_bind_test (col1 VARCHAR)");
 
     let mut hello_bg_utf16 = HELLO_BG_UTF16;
     let hello_bg_utf16_len_bytes = size_of_val(&hello_bg_utf16) as SQLLEN;
     let mut ind: SQLLEN = hello_bg_utf16_len_bytes;
     unsafe {
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("INSERT INTO widechar_bind_test VALUES (?)").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "INSERT INTO widechar_bind_test VALUES (?)");
         execute_and_check!(
             "SQLBindParameter",
             hstmt,
@@ -100,7 +48,7 @@ fn test_sqlbindparameter_with_wvarchar_type() {
     }
 
     // Fetch and check UTF-16
-    exec_direct("SQLExecDirect", hstmt, "SELECT * FROM widechar_bind_test");
+    exec_sql(hstmt, "SELECT * FROM widechar_bind_test");
     let mut buf_utf16 = vec![0 as SQLWCHAR; 256];
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -120,7 +68,7 @@ fn test_sqlbindparameter_with_wvarchar_type() {
     assert_eq!(buf_utf16[..HELLO_BG_UTF16.len()], HELLO_BG_UTF16);
 
     // Fetch and check UTF-8
-    exec_direct("SQLExecDirect", hstmt, "SELECT * FROM widechar_bind_test");
+    exec_sql(hstmt, "SELECT * FROM widechar_bind_test");
     let mut buf_utf8 = vec![0 as SQLCHAR; 256];
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -143,7 +91,7 @@ fn test_sqlbindparameter_with_wvarchar_type() {
     assert_eq!(utf8_len, HELLO_BG_UTF8.len());
     assert_eq!(buf_utf8[..HELLO_BG_UTF8.len()], HELLO_BG_UTF8);
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -183,14 +131,12 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     fn setup() -> Fixture {
         let (env, dbc) = connect_to_database();
         let hstmt = alloc_statement(dbc);
-        exec_direct(
-            "SQLExecDirect (create)",
+        exec_sql(
             hstmt,
             "CREATE OR REPLACE TABLE param_mix (region VARCHAR, amount DECIMAL(10,2), d DATE, ts TIMESTAMP, \
              tm TIME, flag BOOLEAN, big HUGEINT)",
         );
-        exec_direct(
-            "SQLExecDirect (insert)",
+        exec_sql(
             hstmt,
             "INSERT INTO param_mix VALUES ('North', 42.00, DATE '2024-01-01', TIMESTAMP '2024-01-01 12:34:56', \
              TIME '12:34:56', true, 123456789012345678901234567890), ('South', 7.50, DATE '2024-02-02', \
@@ -200,7 +146,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
     }
 
     fn teardown(fixture: Fixture) {
-        free_statement(fixture.hstmt);
+        close_and_free_statement(fixture.hstmt);
         disconnect_from_database(fixture.env, fixture.dbc);
     }
 
@@ -217,14 +163,7 @@ mod test_sqlbindparameter_with_mismatched_c_and_sql_types {
         ind: &mut SQLLEN,
     ) {
         unsafe {
-            execute_and_check!(
-                "SQLPrepare",
-                hstmt,
-                SQLPrepare,
-                hstmt,
-                convert_to_sqlchar(query).as_mut_ptr(),
-                SQL_NTS
-            );
+            prepare(hstmt, query);
             execute_and_check!(
                 "SQLBindParameter",
                 hstmt,

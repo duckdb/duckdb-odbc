@@ -22,28 +22,14 @@ struct UnsignedIntegerTest {
 
 #[test]
 fn test_sqlcolattribute_with_unsigned_integer_types_display_sizes() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Test various unsigned integer types
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT \
+            "SELECT \
                  255::UTINYINT AS utinyint_col, \
                  65535::USMALLINT AS usmallint_col, \
                  4294967295::UINTEGER AS uinteger_col, \
@@ -51,10 +37,7 @@ fn test_sqlcolattribute_with_unsigned_integer_types_display_sizes() {
                  127::TINYINT AS tinyint_col, \
                  32767::SMALLINT AS smallint_col, \
                  2147483647::INTEGER AS integer_col, \
-                 9223372036854775807::BIGINT AS bigint_col"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+                 9223372036854775807::BIGINT AS bigint_col",
         );
 
         let mut num_cols: SQLSMALLINT = 0;
@@ -192,14 +175,7 @@ fn test_sqlcolattribute_with_unsigned_integer_types_display_sizes() {
             }
         }
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -207,35 +183,18 @@ fn test_sqlcolattribute_with_unsigned_integer_types_display_sizes() {
 
 #[test]
 fn test_sqldescribecol_with_unsigned_integer_types_display_sizes() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Test various unsigned integer types
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT \
+            "SELECT \
                  255::UTINYINT AS utinyint_col, \
                  65535::USMALLINT AS usmallint_col, \
                  4294967295::UINTEGER AS uinteger_col, \
-                 18446744073709551615::UBIGINT AS ubigint_col"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+                 18446744073709551615::UBIGINT AS ubigint_col",
         );
 
         let mut num_cols: SQLSMALLINT = 0;
@@ -307,14 +266,7 @@ fn test_sqldescribecol_with_unsigned_integer_types_display_sizes() {
             assert_eq!(nullable, SQL_NULLABLE_UNKNOWN);
         }
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
