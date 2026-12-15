@@ -530,6 +530,7 @@ jobs:
 
       - name: Dependencies
         run: |
+          brew update -q
           brew install -q \
             ccache \
             ninja
@@ -633,6 +634,7 @@ jobs:
 
       - name: Dependencies
         run: |
+          brew update -q
           brew install -q \
             ccache \
             ninja
