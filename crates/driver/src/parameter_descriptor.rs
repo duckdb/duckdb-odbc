@@ -577,11 +577,14 @@ fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<S
     // A binary target's buffer is not text.
     let binary_target = matches!(sql_type, SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY);
     let text_c_type = (c_type == SQL_C_CHAR || c_type == SQL_C_WCHAR) && !binary_target;
-    if sql_type == SQL_NUMERIC
-        && !text_c_type
-        && validate_numeric(stmt, precision, scale) == SQL_ERROR
-    {
-        return Ok(SQL_ERROR);
+    if matches!(sql_type, SQL_DECIMAL | SQL_NUMERIC) && !text_c_type {
+        if c_type != SQL_C_NUMERIC {
+            // the buffer is read as a SQL_NUMERIC_STRUCT, which is not what the application bound
+            return Ok(PARAM_ERROR);
+        }
+        if validate_numeric(stmt, precision, scale) == SQL_ERROR {
+            return Ok(SQL_ERROR);
+        }
     }
     let conn = stmt.dbc().connection();
     // SAFETY: the application's bound buffers hold the parameter sets of the bound C types.
@@ -597,7 +600,7 @@ fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<S
                     let blob = std::slice::from_raw_parts(src.element(), blob_len).to_vec();
                     BlobValue(blob).value(conn)?
                 }
-                SQL_NUMERIC => read_numeric_param(conn, &src, precision, scale)?,
+                SQL_DECIMAL | SQL_NUMERIC => read_numeric_param(conn, &src, precision, scale)?,
                 _ => match read_fixed_param(conn, &src, sql_type, c_type)? {
                     Some(value) => value,
                     None => return Ok(PARAM_ERROR),

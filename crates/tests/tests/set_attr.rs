@@ -60,6 +60,31 @@ fn test_sql_attr_row_bind_type_and_sql_attr_max_length_attributes_in_sqlsetstmta
             assert_eq!(row_len, buf as u64);
         }
 
+        // Column-wise binding, the default, can be set again: SQL_BIND_BY_COLUMN is zero, which is not a null pointer
+        execute_and_check!(
+            "SQLSetStmtAttr (SQL_ATTR_ROW_BIND_TYPE)",
+            hstmt,
+            SQLSetStmtAttr,
+            hstmt,
+            SQL_ATTR_ROW_BIND_TYPE,
+            convert_to_sqlpointer(SQL_BIND_BY_COLUMN),
+            SQL_IS_INTEGER
+        );
+        {
+            let mut buf: SQLULEN = 42;
+            execute_and_check!(
+                "SQLGetStmtAttr (SQL_ATTR_ROW_BIND_TYPE)",
+                hstmt,
+                SQLGetStmtAttr,
+                hstmt,
+                SQL_ATTR_ROW_BIND_TYPE,
+                (&raw mut buf).cast(),
+                size_of_val(&buf) as SQLINTEGER,
+                null_mut()
+            );
+            assert_eq!(buf, SQL_BIND_BY_COLUMN);
+        }
+
         // Check that SQL_ATTR_MAX_LENGTH client attr cant be set and is preserved
         let mut max_len_buf: SQLULEN = 1;
         execute_and_check!(

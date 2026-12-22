@@ -437,13 +437,84 @@ unsafe fn get_internal_value<T: InternalValue>(
             }
             SQL_SUCCESS
         }
-        Err(error) => hstmt.set_diag(
-            SQL_ERROR,
-            "GetInternalValue",
-            &error.raw_message(),
-            SqlState::ST_07006,
-        ),
+        Err(error) => {
+            // a DECIMAL casts to every numeric type, so the cast only fails for a value that the target does not hold
+            let is_decimal = val
+                .logical_type()
+                .and_then(|logical_type| logical_type.id())
+                .is_ok_and(|id| id == LogicalTypeID::Decimal);
+            let state = if is_decimal {
+                SqlState::ST_22003
+            } else {
+                SqlState::ST_07006
+            };
+            hstmt.set_diag(SQL_ERROR, "GetInternalValue", &error.raw_message(), state)
+        }
     }
+}
+
+// Returns a value as an integer C type. ODBC truncates the fraction of a number that it converts to an integer and
+// reports that as SQLSTATE 01S07, while the cast of the engine rounds: a DECIMAL that has a fraction is truncated
+// here, from its text, which also holds for a DECIMAL wider than 38 digits.
+// Safety: as get_internal_value.
+unsafe fn get_integer_value<T: InternalValue>(
+    hstmt: &mut OdbcHandleStmt,
+    val: &Value,
+    type_id: LogicalTypeID,
+    target_value_ptr: SQLPOINTER,
+    str_len_or_ind_ptr: *mut SQLLEN,
+) -> OdbcResult<SQLRETURN> {
+    let val_type = val.logical_type()?;
+    if val_type.id()? != LogicalTypeID::Decimal
+        || DecimalSignature::from_logical_type(&val_type)?.scale == 0
+    {
+        // SAFETY: forwarded from the caller.
+        return Ok(unsafe {
+            get_internal_value::<T>(hstmt, val, type_id, target_value_ptr, str_len_or_ind_ptr)
+        });
+    }
+    let conn = hstmt.dbc().connection();
+    // the text of a DECIMAL is its digits, with a sign when negative and a decimal point before the fraction
+    let text = value_to_string(conn, val)?;
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let truncated = fraction.bytes().any(|digit| digit != b'0');
+    // also for a negative value: when its whole part is zero, an unsigned type holds it
+    let whole = if whole.bytes().any(|c| matches!(c, b'1'..=b'9')) {
+        whole
+    } else {
+        "0"
+    };
+    let casted = create_type(conn, type_id)
+        .and_then(|target_type| {
+            Ok(create_varchar(conn, whole.as_bytes())?.cast(conn, &target_type)?)
+        })
+        .and_then(|casted| T::read(&casted));
+    let casted = match casted {
+        Ok(casted) => casted.unwrap_or_default(),
+        Err(error) => {
+            // the whole part of the value does not fit the integer type
+            let msg = format!("Numeric value out of range: {}", error.raw_message());
+            return Ok(hstmt.set_diag(SQL_ERROR, "SQLGetData", &msg, SqlState::ST_22003));
+        }
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        odbc_utils::store(target_value_ptr, casted);
+        odbc_utils::write_if_not_null(str_len_or_ind_ptr, size_of::<T>() as SQLLEN);
+    }
+    if truncated {
+        let msg = format!(
+            "Fractional truncation: the fraction of the {} value is not returned in an integer type",
+            val_type.to_text()?
+        );
+        return Ok(hstmt.set_diag(
+            SQL_SUCCESS_WITH_INFO,
+            "SQLGetData",
+            &msg,
+            SqlState::ST_01S07,
+        ));
+    }
+    Ok(SQL_SUCCESS)
 }
 
 // In the type's own unit.
@@ -740,16 +811,16 @@ unsafe fn get_data_internal(
     unsafe {
         Ok(match target_type_resolved {
             SQL_C_SHORT | SQL_C_SSHORT => {
-                get_internal_value::<i16>(hstmt, val, LogicalTypeID::SmallInt, target, ind)
+                get_integer_value::<i16>(hstmt, val, LogicalTypeID::SmallInt, target, ind)?
             }
             SQL_C_USHORT => {
-                get_internal_value::<u16>(hstmt, val, LogicalTypeID::USmallInt, target, ind)
+                get_integer_value::<u16>(hstmt, val, LogicalTypeID::USmallInt, target, ind)?
             }
             SQL_C_LONG | SQL_C_SLONG => {
-                get_internal_value::<i32>(hstmt, val, LogicalTypeID::Integer, target, ind)
+                get_integer_value::<i32>(hstmt, val, LogicalTypeID::Integer, target, ind)?
             }
             SQL_C_ULONG => {
-                get_internal_value::<u32>(hstmt, val, LogicalTypeID::UInteger, target, ind)
+                get_integer_value::<u32>(hstmt, val, LogicalTypeID::UInteger, target, ind)?
             }
             SQL_C_FLOAT => get_internal_value::<f32>(hstmt, val, LogicalTypeID::Float, target, ind),
             SQL_C_DOUBLE => {
@@ -765,16 +836,16 @@ unsafe fn get_data_internal(
                 hstmt.set_diag(SQL_ERROR, "GetInternalValue", &msg, SqlState::ST_07006)
             }
             SQL_C_TINYINT | SQL_C_STINYINT => {
-                get_internal_value::<i8>(hstmt, val, LogicalTypeID::TinyInt, target, ind)
+                get_integer_value::<i8>(hstmt, val, LogicalTypeID::TinyInt, target, ind)?
             }
             SQL_C_UTINYINT => {
-                get_internal_value::<u8>(hstmt, val, LogicalTypeID::UTinyInt, target, ind)
+                get_integer_value::<u8>(hstmt, val, LogicalTypeID::UTinyInt, target, ind)?
             }
             SQL_C_SBIGINT => {
-                get_internal_value::<i64>(hstmt, val, LogicalTypeID::BigInt, target, ind)
+                get_integer_value::<i64>(hstmt, val, LogicalTypeID::BigInt, target, ind)?
             }
             SQL_C_UBIGINT => {
-                get_internal_value::<u64>(hstmt, val, LogicalTypeID::UBigInt, target, ind)
+                get_integer_value::<u64>(hstmt, val, LogicalTypeID::UBigInt, target, ind)?
             }
             SQL_C_WCHAR | SQL_C_BINARY | SQL_C_CHAR => {
                 get_variable_data(hstmt, &data, target_type_resolved)?

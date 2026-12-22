@@ -382,6 +382,16 @@ fn scroll_rowset_begin(
     }
 }
 
+/// The outcome of a fetch that had the outcome `ret` so far and `other` for its next column or row: an error is kept
+/// over a warning and a warning over a success, so that a later column or row that converts does not hide them.
+fn most_severe(ret: SQLRETURN, other: SQLRETURN) -> SQLRETURN {
+    if other == SQL_ERROR || (other == SQL_SUCCESS_WITH_INFO && ret != SQL_ERROR) {
+        other
+    } else {
+        ret
+    }
+}
+
 /// Fetches the rowset at `fetch_orientation` / `fetch_offset` into the bound columns.
 pub(crate) fn fetch(
     hstmt: &mut OdbcHandleStmt,
@@ -452,9 +462,7 @@ pub(crate) fn fetch(
                 row_wise(hstmt, rowset_idx)
             };
         // report the most severe outcome of the rowset's rows
-        if row_ret == SQL_ERROR || (row_ret == SQL_SUCCESS_WITH_INFO && ret != SQL_ERROR) {
-            ret = row_ret;
-        }
+        ret = most_severe(ret, row_ret);
         rowset_idx += 1;
     }
     for norow_idx in rowset_idx..rowset_size {
@@ -498,7 +506,7 @@ fn column_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
         }
 
         // SAFETY: the application keeps the bound buffers valid for the rowset.
-        ret = unsafe {
+        let col_ret = unsafe {
             statement_functions::get_data_stmt_result(
                 hstmt,
                 (col_idx + 1) as SQLUSMALLINT,
@@ -508,9 +516,10 @@ fn column_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
                 target_len_addr,
             )
         };
-        if !SQL_SUCCEEDED(ret) {
+        if !SQL_SUCCEEDED(col_ret) {
             set_row_status(hstmt, rowset_idx, SQL_ROW_ERROR);
         }
+        ret = most_severe(ret, col_ret);
     }
     ret
 }
@@ -539,7 +548,7 @@ fn row_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
                 .cast()
         };
         // SAFETY: the application keeps the bound buffers valid for the rowset.
-        ret = unsafe {
+        let col_ret = unsafe {
             statement_functions::get_data_stmt_result(
                 hstmt,
                 (col_idx + 1) as SQLUSMALLINT,
@@ -549,9 +558,10 @@ fn row_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
                 target_len_addr,
             )
         };
-        if !SQL_SUCCEEDED(ret) {
+        if !SQL_SUCCEEDED(col_ret) {
             set_row_status(hstmt, rowset_idx, SQL_ROW_ERROR);
         }
+        ret = most_severe(ret, col_ret);
     }
     ret
 }

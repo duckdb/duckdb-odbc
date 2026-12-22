@@ -711,10 +711,7 @@ unsafe fn set_stmt_attr_internal(
             hstmt.row_desc.ird_mut().header.sql_desc_rows_processed_ptr = value_ptr.cast();
         }
         SQL_ATTR_ROW_BIND_TYPE => {
-            // SQL_BIND_BY_COLUMN is 0, a null pointer, which is refused
-            if value_ptr.is_null() {
-                return SQL_ERROR;
-            }
+            // the value is an integer and not a pointer: the length of a row, or SQL_BIND_BY_COLUMN, which is zero
             hstmt.row_desc.ard_mut().header.sql_desc_bind_type = value as SQLLEN as SQLINTEGER;
         }
         SQL_ATTR_ROW_STATUS_PTR => {
