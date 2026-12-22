@@ -8,7 +8,6 @@ use duckdb_neo::{
     connection::{Connection, HasFactory},
     error::{DuckDBError, Error},
     logical_type::{LogicalType, LogicalTypeID},
-    types::DecimalSignature,
     value::Value,
 };
 
@@ -265,12 +264,20 @@ impl Default for OdbcType {
     }
 }
 
+// DecimalSignature of duckdb-neo keeps the width and scale as u8, a DECIMAL can be wider than that.
+pub(crate) fn decimal_width_and_scale(logical_type: &LogicalType) -> OdbcResult<(u32, u32)> {
+    let param = |index| -> OdbcResult<u32> {
+        let value = logical_type.get_param(index)?.1.get::<u32>()?;
+        Ok(value.ok_or_else(|| Error::api_error("DECIMAL logical type is missing a parameter"))?)
+    };
+    Ok((param(0)?, param(1)?))
+}
+
 impl OdbcType {
     pub(crate) fn new(logical_type: &LogicalType) -> OdbcResult<Self> {
         let id = logical_type.id()?;
         let (decimal_width, decimal_scale) = if id == LogicalTypeID::Decimal {
-            let signature = DecimalSignature::from_logical_type(logical_type)?;
-            (signature.width, signature.scale)
+            decimal_width_and_scale(logical_type)?
         } else {
             (0, 0)
         };

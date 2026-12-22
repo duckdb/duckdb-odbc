@@ -10,7 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-duckdb-neo = { git = "https://github.com/okruitho/duckdb-rs", branch = "neo-to-2.1", default-features = false, features = [
+duckdb-neo = { git = "https://github.com/okruitho/duckdb-rs", rev = "a86f38e010fafa89766a16f6d4be1ef7f9017d07", default-features = false, features = [
     "buildtime-bindgen",
     "jiff",
 ] }

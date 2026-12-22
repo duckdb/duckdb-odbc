@@ -701,8 +701,8 @@ unsafe fn read_numeric_param(
     };
     Ok(DecimalValue {
         value: dec_value,
-        width: precision as u8 as u32,
-        scale: scale as u8 as u32,
+        width: precision as u8,
+        scale: scale as u8,
     }
     .value(conn)?)
 }

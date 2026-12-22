@@ -169,8 +169,8 @@ dependencies = [
 
 [[package]]
 name = "duckdb-loadable-macros"
-version = "1.20001.0"
-source = "git+https://github.com/okruitho/duckdb-rs?branch=neo-to-2.1#1ab5d0e944cc640b3312648a4b3bf366466e2406"
+version = "1.20100.0-beta.0"
+source = "git+https://github.com/okruitho/duckdb-rs?rev=a86f38e010fafa89766a16f6d4be1ef7f9017d07#a86f38e010fafa89766a16f6d4be1ef7f9017d07"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -180,8 +180,8 @@ dependencies = [
 
 [[package]]
 name = "duckdb-neo"
-version = "0.20001.0"
-source = "git+https://github.com/okruitho/duckdb-rs?branch=neo-to-2.1#1ab5d0e944cc640b3312648a4b3bf366466e2406"
+version = "0.20100.0-beta.0"
+source = "git+https://github.com/okruitho/duckdb-rs?rev=a86f38e010fafa89766a16f6d4be1ef7f9017d07#a86f38e010fafa89766a16f6d4be1ef7f9017d07"
 dependencies = [
  "duckdb-loadable-macros",
  "jiff",
@@ -371,13 +371,14 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libduckdb-sys"
-version = "1.20001.0"
-source = "git+https://github.com/okruitho/duckdb-rs?branch=neo-to-2.1#1ab5d0e944cc640b3312648a4b3bf366466e2406"
+version = "1.20100.0-beta.0"
+source = "git+https://github.com/okruitho/duckdb-rs?rev=a86f38e010fafa89766a16f6d4be1ef7f9017d07#a86f38e010fafa89766a16f6d4be1ef7f9017d07"
 dependencies = [
  "bindgen",
  "cc",
  "flate2",
  "pkg-config",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2",
@@ -541,6 +542,12 @@ dependencies = [
  "linux-raw-sys",
  "windows-sys",
 ]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "serde"

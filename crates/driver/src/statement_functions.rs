@@ -9,8 +9,8 @@ use duckdb_neo::{
     query_result::{QueryResult, StatementType},
     statement::Statement,
     types::{
-        BlobValue, DateValue, DecimalSignature, DecimalValue, TimeValue, TimestampMsValue,
-        TimestampNsValue, TimestampSecValue, TimestampTzValue, TimestampValue,
+        BlobValue, DateValue, DecimalValue, TimeValue, TimestampMsValue, TimestampNsValue,
+        TimestampSecValue, TimestampTzValue, TimestampValue,
     },
     value::Value,
 };
@@ -19,8 +19,8 @@ use odbc_defs::*;
 use crate::api_info;
 use crate::common::temporal::{date, time, timestamp};
 use crate::common::{
-    OdbcResult, OdbcType, create_type, create_varchar, type_id_to_string, utf8_text,
-    value_to_string,
+    OdbcResult, OdbcType, create_type, create_varchar, decimal_width_and_scale, type_id_to_string,
+    utf8_text, value_to_string,
 };
 use crate::connection_state::{CANCELED_MESSAGE, ConnectionGuard};
 use crate::diagnostic::SqlState;
@@ -392,7 +392,7 @@ fn get_wide_decimal_as_numeric(
 ) -> OdbcResult<SQLRETURN> {
     let conn = hstmt.dbc().connection();
     let logical_type = val.logical_type()?;
-    let mut scale = DecimalSignature::from_logical_type(&logical_type)?.scale as usize;
+    let mut scale = decimal_width_and_scale(&logical_type)?.1 as usize;
     // the text of a DECIMAL is its digits, with a sign when negative and a decimal point when the scale is not zero
     let text = value_to_string(conn, val)?;
 
@@ -504,9 +504,7 @@ unsafe fn get_integer_value<T: InternalValue>(
     str_len_or_ind_ptr: *mut SQLLEN,
 ) -> OdbcResult<SQLRETURN> {
     let val_type = val.logical_type()?;
-    if val_type.id()? != LogicalTypeID::Decimal
-        || DecimalSignature::from_logical_type(&val_type)?.scale == 0
-    {
+    if val_type.id()? != LogicalTypeID::Decimal || decimal_width_and_scale(&val_type)?.1 == 0 {
         // SAFETY: forwarded from the caller.
         return Ok(unsafe {
             get_internal_value::<T>(hstmt, val, type_id, target_value_ptr, str_len_or_ind_ptr)
@@ -981,7 +979,7 @@ unsafe fn get_numeric(hstmt: &mut OdbcHandleStmt, data: &GetDataTarget) -> OdbcR
         return Ok(SQL_ERROR);
     }
     let val = &data.val;
-    let width = DecimalSignature::from_logical_type(&val.logical_type()?)?.width;
+    let width = decimal_width_and_scale(&val.logical_type()?)?.0;
     let mut ret = SQL_SUCCESS;
     let mut error = None;
     // SAFETY: the caller guarantees a buffer for a SQL_NUMERIC_STRUCT.
