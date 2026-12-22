@@ -1,16 +1,19 @@
 //! Fetching: the chunks of a statement's result, the cursor and its rowsets, and filling the
 //! bound columns.
 //!
-//! A result is read in full when its statement is executed ([`prefetch`]): the chunks wait in `pending_chunks` and
-//! move to `chunks` as the cursor reaches them. A forward-only cursor drops the chunks it has moved past.
+//! A result is read when its statement is executed ([`prefetch`]): in full, or its first rows when it is streamed. The
+//! chunks wait in the [`ResultStream`] and move to `chunks` as the cursor reaches them; the ones after are read from
+//! DuckDB. A forward-only cursor drops the chunks it has moved past.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
-use duckdb_neo::{data_chunk::DataChunk, query_result::QueryResult, value::Value, vector::Unknown};
+use duckdb_neo::{query_result::QueryResult, value::Value, vector::Unknown};
 use odbc_defs::*;
 
 use crate::api_info;
 use crate::common::OdbcResult;
+use crate::connection_state::{FetchedChunk, NextChunk, ResultStream, read_chunk};
 use crate::diagnostic::SqlState;
 use crate::handles::OdbcHandleStmt;
 use crate::statement_functions;
@@ -19,10 +22,8 @@ const SINGLE_VALUE_FETCH: SQLULEN = 1;
 const ROWSET_BEFORE_START: i64 = -1;
 const ROWSET_AFTER_END: i64 = -2;
 
-struct FetchedChunk {
-    chunk: DataChunk<'static>,
-    row_count: usize,
-}
+/// Results of up to this many rows are read in full when their statement is executed, also when streaming.
+pub(crate) const STREAM_READ_AHEAD_ROWS: usize = 2048;
 
 /// The part of a variable-length value SQLGetData returned so far.
 #[derive(Debug, Clone, Copy)]
@@ -39,8 +40,8 @@ pub(crate) struct OdbcFetch {
     last_fetched_variable_val: LastFetchedVariableVal,
     // as DuckDB returns them: their sizes are arbitrary
     chunks: Vec<FetchedChunk>,
-    // read when the statement was executed, not fetched yet
-    pending_chunks: VecDeque<FetchedChunk>,
+    // what was not fetched yet, shared with the other statements of the connection
+    pub(crate) stream: Arc<ResultStream>,
     // the first row of each chunk; a forward-only cursor drops the chunks it passed, so the first need not be 0
     chunk_begins: Vec<usize>,
     fetched_rows: usize,
@@ -68,7 +69,7 @@ impl OdbcFetch {
                 length: 0,
             },
             chunks: Vec::new(),
-            pending_chunks: VecDeque::new(),
+            stream: Arc::default(),
             chunk_begins: Vec::new(),
             fetched_rows: 0,
             current_chunk: None,
@@ -80,9 +81,10 @@ impl OdbcFetch {
         }
     }
 
+    /// Forgets the result, whose stream must be closed (see [`OdbcHandleStmt::clear_result`]).
     pub(crate) fn clear_chunks(&mut self) {
         self.chunks.clear();
-        self.pending_chunks.clear();
+        self.stream.clear();
         self.chunk_begins.clear();
         self.fetched_rows = 0;
         self.current_chunk = None;
@@ -148,36 +150,21 @@ impl OdbcFetch {
         }
     }
 
-    fn fetch_next(&mut self) -> SQLRETURN {
-        let Some(chunk) = self.pending_chunks.pop_front() else {
-            self.resultset_end = true;
-            return SQL_NO_DATA;
-        };
+    fn add_chunk(&mut self, chunk: FetchedChunk) {
         self.chunk_begins.push(self.fetched_rows);
         self.fetched_rows += chunk.row_count;
         self.chunks.push(chunk);
-        SQL_SUCCESS
     }
 
-    fn fetch_until_row(&mut self, row: usize) -> SQLRETURN {
-        while self.fetched_rows <= row {
-            let ret = self.fetch_next();
-            if ret != SQL_SUCCESS {
-                return ret;
-            }
+    /// Takes the first chunk of a statement that was just executed, whose rows SQLRowCount reports; the cursor stays
+    /// positioned before the start of the result set. [`prefetch`] read it, so the connection is not needed, which the
+    /// caller holds.
+    pub(crate) fn fetch_first(&mut self) {
+        if self.fetched_rows == 0
+            && let NextChunk::Chunk(chunk) = self.stream.take_pending()
+        {
+            self.add_chunk(chunk);
         }
-        SQL_SUCCESS
-    }
-
-    fn fetch_all(&mut self) -> SQLRETURN {
-        let mut ret;
-        loop {
-            ret = self.fetch_next();
-            if ret != SQL_SUCCESS {
-                break;
-            }
-        }
-        if ret == SQL_NO_DATA { SQL_SUCCESS } else { ret }
     }
 
     fn set_current_row(&mut self, row: usize) {
@@ -214,37 +201,87 @@ impl OdbcFetch {
     }
 }
 
-/// Reads the whole result of a statement that was just executed, whose chunks are then fetched: DuckDB runs a
-/// statement as its result is read, so this executes it, reports its errors and frees the connection.
-pub(crate) fn prefetch(hstmt: &mut OdbcHandleStmt, result: &mut QueryResult<'_>) -> SQLRETURN {
-    let read = (|| -> OdbcResult<()> {
-        while let Some(chunk) = result.next_chunk()? {
-            let row_count = chunk.row_count()?;
-            if row_count == 0 {
-                break;
-            }
-            hstmt
-                .odbc_fetcher
-                .pending_chunks
-                .push_back(FetchedChunk { chunk, row_count });
+/// Reads the result of a statement that was just executed, whose chunks are then fetched: DuckDB runs a statement as its
+/// result is read, so this executes it and reports its errors. Reads until more than `max_rows` rows are read or the
+/// result ends, and returns whether it ended: the connection is free then. The caller holds the connection.
+pub(crate) fn prefetch(
+    hstmt: &mut OdbcHandleStmt,
+    result: &mut QueryResult<'_>,
+    max_rows: usize,
+) -> Result<bool, SQLRETURN> {
+    let mut chunks = VecDeque::new();
+    let mut read_rows = 0;
+    let finished = loop {
+        if read_rows > max_rows {
+            break false;
         }
-        Ok(())
-    })();
-    if let Err(error) = read {
-        hstmt.odbc_fetcher.pending_chunks.clear();
-        hstmt.open = false;
-        hstmt.result_error = error.message().to_owned();
-        let msg = hstmt.result_error.clone();
-        return hstmt.set_diag(SQL_ERROR, "SQLExecute", &msg, SqlState::ST_HY000);
+        match read_chunk(result) {
+            Ok(Some(chunk)) => {
+                read_rows += chunk.row_count;
+                chunks.push_back(chunk);
+            }
+            Ok(None) => break true,
+            Err(error) => {
+                hstmt.open = false;
+                hstmt.result_error = error.message().to_owned();
+                let msg = hstmt.result_error.clone();
+                return Err(hstmt.set_diag(SQL_ERROR, "SQLExecute", &msg, SqlState::ST_HY000));
+            }
+        }
+    };
+    hstmt.odbc_fetcher.stream.push_chunks(chunks);
+    Ok(finished)
+}
+
+// Fetches the next chunk of the result, SQL_NO_DATA at its end.
+fn fetch_next(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
+    let fetcher = &mut hstmt.odbc_fetcher;
+    if fetcher.resultset_end {
+        return SQL_NO_DATA;
+    }
+    let mut next = fetcher.stream.take_pending();
+    if matches!(next, NextChunk::Streaming) {
+        next = hstmt.state.lock().next_chunk(&fetcher.stream);
+    }
+    match next {
+        NextChunk::Chunk(chunk) => {
+            fetcher.add_chunk(chunk);
+            SQL_SUCCESS
+        }
+        NextChunk::Error(error) => {
+            let sqlstate = if error.canceled {
+                SqlState::ST_HY008
+            } else {
+                SqlState::ST_HY000
+            };
+            hstmt.set_diag(SQL_ERROR, "SQLFetch", &error.message, sqlstate)
+        }
+        NextChunk::Streaming | NextChunk::End => {
+            fetcher.resultset_end = true;
+            SQL_NO_DATA
+        }
+    }
+}
+
+// Fetches until the row at position `row` is fetched, SQL_NO_DATA when there is no such row.
+fn fetch_until_row(hstmt: &mut OdbcHandleStmt, row: usize) -> SQLRETURN {
+    while hstmt.odbc_fetcher.fetched_rows <= row {
+        let ret = fetch_next(hstmt);
+        if ret != SQL_SUCCESS {
+            return ret;
+        }
     }
     SQL_SUCCESS
 }
 
-/// Fetches the first chunk, so that errors arising when running the query are reported by its execution; the cursor
-/// stays positioned before the start of the result set.
-pub(crate) fn fetch_first(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
-    let ret = hstmt.odbc_fetcher.fetch_until_row(0);
-    if ret == SQL_NO_DATA { SQL_SUCCESS } else { ret }
+fn fetch_all(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
+    loop {
+        match fetch_next(hstmt) {
+            SQL_SUCCESS => {}
+            SQL_NO_DATA => return SQL_SUCCESS,
+            ret => return ret,
+        }
+    }
 }
 
 /// SQLFetch with SQL_ATTR_RETRIEVE_DATA off: positions on the rowset without reading it; SQL_NEED_DATA when data is
@@ -324,11 +361,11 @@ fn scroll_rowset_begin(
             }
             if fetcher.rowset_begin == ROWSET_AFTER_END {
                 // the last rowset: the size of the result set is needed
-                let ret = fetcher.fetch_all();
+                let ret = fetch_all(hstmt);
                 if ret != SQL_SUCCESS {
                     return ret;
                 }
-                *new_rowset_begin = (fetcher.fetched_rows as i64 - rowset_size).max(0);
+                *new_rowset_begin = (hstmt.odbc_fetcher.fetched_rows as i64 - rowset_size).max(0);
                 return SQL_SUCCESS;
             }
             if fetcher.rowset_begin == 0 {
@@ -353,10 +390,11 @@ fn scroll_rowset_begin(
                 return SQL_SUCCESS;
             }
             // a negative offset counts from the end: the size of the result set is needed
-            let ret = fetcher.fetch_all();
+            let ret = fetch_all(hstmt);
             if ret != SQL_SUCCESS {
                 return ret;
             }
+            let fetcher = &mut hstmt.odbc_fetcher;
             let rows_from_end = (-(fetch_offset + 1)) as usize + 1;
             if rows_from_end <= fetcher.fetched_rows {
                 *new_rowset_begin = (fetcher.fetched_rows - rows_from_end) as i64;
@@ -428,7 +466,7 @@ pub(crate) fn fetch(
         hstmt.odbc_fetcher.drop_chunks_before(rowset_begin_row);
     }
 
-    let fetch_ret = hstmt.odbc_fetcher.fetch_until_row(rowset_begin_row);
+    let fetch_ret = fetch_until_row(hstmt, rowset_begin_row);
     if fetch_ret == SQL_NO_DATA {
         hstmt.odbc_fetcher.rowset_begin = ROWSET_AFTER_END;
         return SQL_NO_DATA;
@@ -445,7 +483,7 @@ pub(crate) fn fetch(
     let mut rowset_idx = 0usize;
     while (rowset_idx as SQLULEN) < rowset_size {
         let row = rowset_begin_row + rowset_idx;
-        let fetch_ret = hstmt.odbc_fetcher.fetch_until_row(row);
+        let fetch_ret = fetch_until_row(hstmt, row);
         if fetch_ret == SQL_NO_DATA {
             break;
         }

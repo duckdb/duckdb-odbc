@@ -101,7 +101,7 @@ pub(crate) unsafe fn convert_connection<'a>(
 ) -> Result<&'a mut OdbcHandleDbc, SQLRETURN> {
     // SAFETY: forwarded from the caller.
     let dbc = unsafe { convert_dbc_before_connection(handle)? };
-    if dbc.conn.is_none() {
+    if !dbc.is_connected() {
         return Err(set_diagnostic_record(
             dbc,
             SQL_ERROR,
@@ -124,7 +124,7 @@ pub(crate) unsafe fn convert_hstmt<'a>(
 ) -> Result<&'a mut OdbcHandleStmt, SQLRETURN> {
     // SAFETY: forwarded from the caller.
     let hstmt: &mut OdbcHandleStmt = unsafe { convert_typed(handle, OdbcHandleType::Stmt)? };
-    if hstmt.dbc.is_null() || hstmt.dbc().conn.is_none() {
+    if !hstmt.dbc().is_connected() {
         return Err(set_diagnostic_record(
             hstmt,
             SQL_ERROR,

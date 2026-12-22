@@ -46,7 +46,7 @@ unsafe fn connect_internal(
             server_name,
             name_length1
         ));
-        dbc.dsn = server_name.clone();
+        dbc.set_data_source_name(server_name.clone());
         try_handle!(Connect::new(dbc, server_name)).set_connection()
     }
 }

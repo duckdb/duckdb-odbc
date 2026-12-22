@@ -8,6 +8,7 @@ mod api;
 mod api_info;
 mod common;
 mod connect;
+mod connection_state;
 mod descriptor;
 mod diagnostic;
 mod driver;

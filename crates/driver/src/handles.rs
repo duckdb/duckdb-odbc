@@ -11,17 +11,19 @@
 //! # Thread safety
 //!
 //! Each handle is used by one thread at a time: an entry point takes the handle the application passes as `&mut`
-//! for the duration of the call, without locking. The statements of one connection share its `Connection`, so an
-//! application must not use two statements of a connection, or a statement and its connection, from two threads at
-//! once. SQLCancel is the exception: it may be called from another thread while the statement runs, and only reads
-//! the connection's interrupt handle.
+//! for the duration of the call, without locking. The statements of one connection can be used from different threads
+//! at the same time, also while another thread ends the transactions of the connection: they share its
+//! [`ConnectionState`], not its handle, and take turns running on it. SQLCancel may be called from another thread while
+//! the statement runs, and only uses the [`ConnectionState`] and the [`crate::connection_state::ResultStream`] of the
+//! statement.
 
+use std::ops::Deref;
 use std::ptr::{NonNull, null_mut};
+use std::sync::Arc;
 
 use duckdb_neo::{
     Parameters, QueryParameter,
-    connection::{Connection, InterruptHandle},
-    error::DuckDBError,
+    connection::{Connection, HasFactory},
     instance::Instance,
     query_result::{QueryResult, ResultType, StatementType},
     statement::{PreparedStatement, Statement},
@@ -31,6 +33,7 @@ use odbc_defs::*;
 
 use crate::api_info;
 use crate::common::{OdbcResult, OdbcType};
+use crate::connection_state::{ConnectionGuard, ConnectionState};
 use crate::descriptor::{DescRecord, OdbcHandleDesc};
 use crate::diagnostic::{OdbcDiagnostic, SqlState};
 use crate::handle_functions::set_diagnostic_record;
@@ -39,7 +42,6 @@ use crate::odbc_fetch::OdbcFetch;
 use crate::odbc_utils;
 use crate::parameter_descriptor::ParameterDescriptor;
 use crate::row_descriptor::RowDescriptor;
-use crate::widechar;
 
 // Marks a live handle; cleared when the handle is freed.
 const HANDLE_MAGIC: u32 = 0x4455_4B4F;
@@ -168,29 +170,15 @@ impl AsOdbcHandle for OdbcHandleEnv {
 #[repr(C)]
 pub(crate) struct OdbcHandleDbc {
     pub(crate) base: OdbcHandle,
-    /// The connection, boxed so that the prepared statements of the statements can refer to it (see
-    /// [`crate::neo_ext`]).
-    pub(crate) conn: Option<Box<Connection>>,
+    /// The connection itself and what its statements use of it.
+    pub(crate) state: Arc<ConnectionState>,
     /// The database the connection is open on.
     pub(crate) db: Option<Instance>,
-    /// Interrupts the running query from another thread (SQLCancel).
-    pub(crate) interrupt: Option<InterruptHandle>,
-    pub(crate) autocommit: bool,
-    pub(crate) sql_attr_metadata_id: SQLUINTEGER,
     pub(crate) sql_attr_access_mode: SQLUINTEGER,
     /// The database name, see SQLSetConnectAttr.
     pub(crate) sql_attr_current_catalog: String,
-    /// The DSN of the connection string, see SQLConnect, e.g. "DuckDB" of "DSN=DuckDB".
-    pub(crate) dsn: String,
-    /// The statements allocated on the connection.
-    pub(crate) vec_stmt_ref: Vec<*mut OdbcHandleStmt>,
     /// The descriptors the application allocated on the connection.
     pub(crate) vec_desc_ref: Vec<*mut OdbcHandleDesc>,
-    /// Whether the application uses the ANSI API, which the driver manager tells with SQL_ATTR_ANSI_APP.
-    pub(crate) ansi_app: bool,
-    /// The code page the 'ansi_codepage' connection option sets, `None` by default ('auto'): see
-    /// [`OdbcHandleDbc::char_codepage`].
-    pub(crate) ansi_codepage: Option<u32>,
 }
 
 impl AsOdbcHandle for OdbcHandleDbc {
@@ -199,67 +187,48 @@ impl AsOdbcHandle for OdbcHandleDbc {
     }
 }
 
+impl Deref for OdbcHandleDbc {
+    type Target = ConnectionState;
+
+    fn deref(&self) -> &ConnectionState {
+        &self.state
+    }
+}
+
 impl OdbcHandleDbc {
     pub(crate) fn new() -> Self {
         OdbcHandleDbc {
             base: OdbcHandle::new(OdbcHandleType::Dbc),
-            conn: None,
+            state: Arc::new(ConnectionState::new()),
             db: None,
-            interrupt: None,
-            autocommit: true,
-            sql_attr_metadata_id: 0,
             sql_attr_access_mode: SQL_MODE_READ_WRITE,
             sql_attr_current_catalog: String::new(),
-            dsn: String::new(),
-            vec_stmt_ref: Vec::new(),
             vec_desc_ref: Vec::new(),
-            ansi_app: false,
-            ansi_codepage: None,
         }
-    }
-
-    /// The code page of the character data the application binds as SQL_C_CHAR, which the driver converts to and
-    /// from UTF-8: the one of the 'ansi_codepage' connection option; without it the code page of the system for an
-    /// ANSI application, and UTF-8 for any other.
-    pub(crate) fn char_codepage(&self) -> u32 {
-        match self.ansi_codepage {
-            Some(codepage) => codepage,
-            None if self.ansi_app => widechar::codepage_system(),
-            None => widechar::CODEPAGE_UTF8,
-        }
-    }
-
-    /// The open connection; callers check that there is one (`convert_connection`, `convert_hstmt`).
-    pub(crate) fn connection(&self) -> &Connection {
-        self.conn
-            .as_deref()
-            .expect("the handle functions check that the connection is open")
     }
 
     /// Opens the connection on `db`.
-    pub(crate) fn set_connection(&mut self, conn: Connection, db: Instance) {
-        self.interrupt = Some(conn.interrupt_handle());
-        self.conn = Some(Box::new(conn));
+    pub(crate) fn set_connection(&mut self, conn: Connection, db: Instance) -> OdbcResult<()> {
+        // created on the first use otherwise, which is not thread-safe (see ConnectionState)
+        conn.factory()?;
+        self.state.lock().set_connection(conn);
         self.db = Some(db);
+        Ok(())
     }
 
     /// Closes the connection: what the statements hold of it must not outlive it.
     pub(crate) fn close_connection(&mut self) {
-        for &stmt in &self.vec_stmt_ref {
+        let mut connection = self.state.lock();
+        for stmt in self.state.stmt_refs() {
             // SAFETY: the statements of a connection are live until they are freed, which removes them here.
             let stmt = unsafe { &mut *stmt };
-            stmt.close();
+            stmt.close_holding(&mut connection);
             stmt.stmt = None;
         }
-        self.interrupt = None;
-        self.conn = None;
+        // SAFETY: the statements were closed above, with their prepared statements.
+        unsafe { connection.close_connection() };
+        drop(connection);
         self.db = None;
-    }
-
-    pub(crate) fn erase_stmt_ref(&mut self, stmt: *mut OdbcHandleStmt) {
-        if let Some(pos) = self.vec_stmt_ref.iter().position(|&s| s == stmt) {
-            self.vec_stmt_ref.remove(pos);
-        }
     }
 
     pub(crate) fn erase_desc_ref(&mut self, desc: *mut OdbcHandleDesc) {
@@ -276,7 +245,7 @@ impl OdbcHandleDbc {
 
     /// Makes the statements that use `old_desc`, which is being freed, use their implicit descriptors again.
     pub(crate) fn reset_stmt_descriptors(&mut self, old_desc: *mut OdbcHandleDesc) {
-        for &stmt in &self.vec_stmt_ref {
+        for stmt in self.state.stmt_refs() {
             // SAFETY: as in close_connection.
             let stmt = unsafe { &mut *stmt };
             if stmt.param_desc.get_apd() == old_desc {
@@ -297,82 +266,13 @@ impl OdbcHandleDbc {
     pub(crate) fn get_database_name(&self) -> String {
         self.sql_attr_current_catalog.clone()
     }
-
-    pub(crate) fn get_data_source_name(&self) -> String {
-        self.dsn.clone()
-    }
-
-    /// Executes a statement on the connection for the driver itself, discarding any result.
-    pub(crate) fn execute_internal(&self, sql: &str) -> OdbcResult<()> {
-        self.connection().execute(sql, Parameters::None)?;
-        Ok(())
-    }
-
-    /// Switches between auto-commit and manual-commit mode (SQL_ATTR_AUTOCOMMIT).
-    pub(crate) fn set_auto_commit(&mut self, autocommit: bool) -> OdbcResult<()> {
-        if autocommit == self.autocommit {
-            return Ok(());
-        }
-        if self.conn.is_some() {
-            // switching to auto-commit commits the open transaction, switching to manual-commit opens one
-            if autocommit {
-                if let Err(error) = self.execute_internal("COMMIT") {
-                    // still in manual-commit mode, whose transaction a failed commit rolled back
-                    self.ensure_transaction()?;
-                    return Err(error);
-                }
-            } else {
-                self.execute_internal("BEGIN TRANSACTION")?;
-            }
-        }
-        self.autocommit = autocommit;
-        Ok(())
-    }
-
-    /// Commits (or rolls back) the open transaction, starting the next one in manual-commit mode.
-    pub(crate) fn end_transaction(&self, commit: bool) -> OdbcResult<()> {
-        if self.autocommit {
-            if commit {
-                // every statement was already committed
-                return Ok(());
-            }
-            // fails: there is no transaction to roll back
-            return self.execute_internal("ROLLBACK");
-        }
-        if let Err(error) = self.execute_internal(if commit { "COMMIT" } else { "ROLLBACK" }) {
-            // a failed commit rolls the transaction back
-            self.ensure_transaction()?;
-            return Err(error);
-        }
-        self.ensure_transaction()
-    }
-
-    /// In manual-commit mode, starts a transaction unless one is open, possibly aborted by an error.
-    pub(crate) fn ensure_transaction(&self) -> OdbcResult<()> {
-        if self.autocommit || self.conn.is_none() {
-            return Ok(());
-        }
-        match self.execute_internal("BEGIN TRANSACTION") {
-            // a transaction is open already, or aborted by an error until it is rolled back
-            Err(error) if error.code() == Some(DuckDBError::DatabaseTransaction) => Ok(()),
-            result => result,
-        }
-    }
-
-    /// Called after a statement ran, whether it succeeded or not: in manual-commit mode, a transaction statement of
-    /// the application (e.g. COMMIT, also one that failed) may have ended the open transaction, so the next one starts.
-    pub(crate) fn after_statement(&self, statement_type: StatementType) -> OdbcResult<()> {
-        if statement_type == StatementType::Transaction {
-            return self.ensure_transaction();
-        }
-        Ok(())
-    }
 }
 
 impl Drop for OdbcHandleDbc {
     fn drop(&mut self) {
         // some applications free the connection without freeing its statements and descriptors
-        for stmt in std::mem::take(&mut self.vec_stmt_ref) {
+        for stmt in self.state.stmt_refs() {
+            self.state.erase_stmt_ref(stmt);
             // SAFETY: the statements were allocated by OdbcHandleStmt::alloc and are still live.
             drop(unsafe { Box::from_raw(stmt) });
         }
@@ -489,6 +389,8 @@ impl OdbcPreparedStatement {
 pub(crate) struct OdbcHandleStmt {
     pub(crate) base: OdbcHandle,
     pub(crate) dbc: *mut OdbcHandleDbc,
+    /// The state of the connection handle, which other threads may be using.
+    pub(crate) state: Arc<ConnectionState>,
     pub(crate) stmt: Option<Box<OdbcPreparedStatement>>,
     /// Whether the statement was executed and has a result (that may since have been read in full).
     pub(crate) has_result: bool,
@@ -517,15 +419,25 @@ impl AsOdbcHandle for OdbcHandleStmt {
     }
 }
 
+impl Drop for OdbcHandleStmt {
+    fn drop(&mut self) {
+        // a result that is still streamed is open on the connection
+        self.clear_result();
+    }
+}
+
 impl OdbcHandleStmt {
     /// Allocates a statement on `dbc`, which keeps track of it.
     ///
     /// # Safety
     /// `dbc` must be a live connection handle.
     pub(crate) unsafe fn alloc(dbc: *mut OdbcHandleDbc) -> *mut OdbcHandleStmt {
+        // SAFETY: dbc is live; only the field is borrowed, as another thread may be using the handle.
+        let state = Arc::clone(unsafe { &(*dbc).state });
         let stmt = Box::into_raw(Box::new(OdbcHandleStmt {
             base: OdbcHandle::new(OdbcHandleType::Stmt),
             dbc,
+            state,
             stmt: None,
             has_result: false,
             result_error: String::new(),
@@ -542,18 +454,17 @@ impl OdbcHandleStmt {
             param_desc: ParameterDescriptor::new(dbc),
             row_desc: RowDescriptor::new(dbc),
         }));
-        // SAFETY: stmt was just allocated, dbc is live.
+        // SAFETY: stmt was just allocated.
         unsafe {
             (*stmt).row_desc.ird_mut().stmt = stmt;
-            (*dbc).vec_stmt_ref.push(stmt);
+            (*stmt).state.add_stmt_ref(stmt);
         }
         stmt
     }
 
-    /// The connection handle of the statement.
-    pub(crate) fn dbc(&self) -> &OdbcHandleDbc {
-        // SAFETY: a connection handle outlives its statements: freeing it frees them.
-        unsafe { &*self.dbc }
+    /// The state of the connection handle of the statement.
+    pub(crate) fn dbc(&self) -> &ConnectionState {
+        &self.state
     }
 
     /// The open connection, not borrowed from the statement handle, so that the handle can change while the
@@ -584,12 +495,44 @@ impl OdbcHandleStmt {
     }
 
     pub(crate) fn close(&mut self) {
+        self.clear_result();
+        self.reset_execution();
+    }
+
+    /// As [`Self::close`], for a caller that holds the connection.
+    pub(crate) fn close_holding(&mut self, connection: &mut ConnectionGuard<'_>) {
+        self.clear_result_holding(connection);
+        self.reset_execution();
+    }
+
+    fn reset_execution(&mut self) {
         self.open = false;
+        // the parameter values can be reused after
+        self.param_desc.reset();
+    }
+
+    /// Forgets the result of the statement, ending its query when it is still streamed.
+    pub(crate) fn clear_result(&mut self) {
+        // the connection may be held by another statement for long, it is only needed to end the query; only this
+        // statement starts streaming a result of its own, while another one may read it to its end meanwhile
+        if self.odbc_fetcher.stream.is_streaming() {
+            let state = Arc::clone(&self.state);
+            self.clear_result_holding(&mut state.lock());
+        } else {
+            self.reset_result();
+        }
+    }
+
+    /// As [`Self::clear_result`], for a caller that holds the connection.
+    pub(crate) fn clear_result_holding(&mut self, connection: &mut ConnectionGuard<'_>) {
+        connection.close_stream(&self.odbc_fetcher.stream);
+        self.reset_result();
+    }
+
+    fn reset_result(&mut self) {
         self.has_result = false;
         self.result_error.clear();
         self.odbc_fetcher.clear_chunks();
-        // the parameter values can be reused after
-        self.param_desc.reset();
     }
 
     pub(crate) fn is_prepared(&self) -> bool {

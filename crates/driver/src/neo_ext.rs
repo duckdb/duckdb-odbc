@@ -5,9 +5,10 @@
 //! (`PreparedStatement<'conn>`), which lives in the connection handle (HDBC); neo has no owned prepared statement. The
 //! statement functions also need the connection while they change the statement handle that leads to it. The
 //! connection is boxed in its HDBC, so its address is stable, and [`detach_connection`] extends a borrow of it.
+//! The result that is streamed borrows it too (see [`crate::connection_state::OpenResult`]).
 //! Invariant: nothing made from a detached connection outlives the `Box<Connection>`, which
-//! [`crate::handles::OdbcHandleDbc::close_connection`] guarantees by dropping the prepared statements of all its
-//! statements first (SQLDisconnect, freeing the HDBC, failed connections).
+//! [`crate::handles::OdbcHandleDbc::close_connection`] guarantees by dropping the open result and the prepared
+//! statements of all its statements first (SQLDisconnect, freeing the HDBC, failed connections).
 
 use duckdb_neo::{
     connection::Connection,

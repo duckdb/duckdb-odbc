@@ -52,9 +52,7 @@ pub(crate) unsafe fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) ->
                 match convert_typed::<OdbcHandleStmt>(handle, OdbcHandleType::Stmt) {
                     Ok(stmt) => {
                         let stmt: *mut OdbcHandleStmt = stmt;
-                        if !(*stmt).dbc.is_null() {
-                            (*(*stmt).dbc).erase_stmt_ref(stmt);
-                        }
+                        (*stmt).state.erase_stmt_ref(stmt);
                         drop(Box::from_raw(stmt));
                     }
                     Err(ret) => return ret,

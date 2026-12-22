@@ -1,10 +1,12 @@
 //! Preparing, executing and reading statements: SQLPrepare, SQLExecDirect,
 //! SQLExecute, SQLBindParameter, SQLFetch and the conversions of SQLGetData.
 
+use std::sync::Arc;
+
 use duckdb_neo::{
     ToValue,
     logical_type::LogicalTypeID,
-    query_result::QueryResult,
+    query_result::{QueryResult, StatementType},
     statement::Statement,
     types::{
         BlobValue, DateValue, DecimalSignature, DecimalValue, TimeValue, TimestampMsValue,
@@ -20,8 +22,8 @@ use crate::common::{
     OdbcResult, OdbcType, create_type, create_varchar, type_id_to_string, utf8_text,
     value_to_string,
 };
+use crate::connection_state::{CANCELED_MESSAGE, ConnectionGuard};
 use crate::diagnostic::SqlState;
-use crate::handle_functions::convert_hstmt;
 use crate::handles::{OdbcHandle, OdbcHandleStmt, OdbcHandleType, OdbcPreparedStatement};
 use crate::neo_ext;
 use crate::odbc_fetch;
@@ -31,10 +33,21 @@ use crate::parameter_descriptor;
 use crate::widechar;
 
 pub(crate) fn prepare_query(hstmt: &mut OdbcHandleStmt) {
+    hstmt.clear_result();
     hstmt.stmt = None;
-    hstmt.has_result = false;
-    hstmt.result_error.clear();
-    hstmt.odbc_fetcher.clear_chunks();
+}
+
+// Frees the connection for the statement to run on it, `Err` with the return code when it was canceled before.
+fn acquire_connection(
+    hstmt: &mut OdbcHandleStmt,
+    connection: &mut ConnectionGuard<'_>,
+    component: &str,
+) -> Result<(), SQLRETURN> {
+    if connection.acquire_for(&hstmt.odbc_fetcher.stream) {
+        return Ok(());
+    }
+    // SQLCancel of this statement, while it was reading the result of another one
+    Err(hstmt.set_diag(SQL_ERROR, component, CANCELED_MESSAGE, SqlState::ST_HY008))
 }
 
 /// Prepares a parsed statement: for repeated execution (SQLPrepare), learning its parameter and result types, or to
@@ -159,10 +172,16 @@ pub(crate) fn finalize_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
 /// Executes the statement while there is a parameter set to process: it runs once per parameter set of a bound
 /// array of parameters.
 pub(crate) fn batch_execute_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
+    // the parameter sets are executed one after the other, not interleaved with other statements of the connection
+    let state = Arc::clone(&hstmt.state);
+    batch_execute(hstmt, &mut state.lock())
+}
+
+fn batch_execute(hstmt: &mut OdbcHandleStmt, connection: &mut ConnectionGuard<'_>) -> SQLRETURN {
     let mut skipped_paramset = false;
     let mut ret;
     loop {
-        ret = single_execute_stmt(hstmt);
+        ret = single_execute(hstmt, connection);
         skipped_paramset = skipped_paramset || hstmt.param_desc.skip_paramset;
         if ret != SQL_STILL_EXECUTING {
             break;
@@ -177,11 +196,7 @@ pub(crate) fn batch_execute_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
         ret = SQL_SUCCESS_WITH_INFO;
     }
 
-    // fetch the first chunk, so that errors raised while running the query are reported by the execution
-    let fetch_ret = odbc_fetch::fetch_first(hstmt);
-    if fetch_ret == SQL_ERROR {
-        return fetch_ret;
-    }
+    hstmt.odbc_fetcher.fetch_first();
 
     // When the result columns were not known when the statement was prepared, the IRD records are corrected after
     // every execution (unless the last parameter set was skipped)
@@ -217,9 +232,11 @@ fn read_result_schema(hstmt: &mut OdbcHandleStmt, res: &QueryResult<'_>) -> Odbc
     Ok(())
 }
 
-fn run_statement(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
-    // SAFETY: the handle functions checked that the connection is open; the result is read in full and dropped
-    // before returning.
+// Runs the statement with the current parameter values and reads its result: in full, or its first rows when the result
+// is streamed.
+fn run_statement(hstmt: &mut OdbcHandleStmt, connection: &mut ConnectionGuard<'_>) -> SQLRETURN {
+    // SAFETY: the handle functions checked that the connection is open; the result is dropped before returning, or kept
+    // as the open result of the connection, which is closed before it.
     let conn = unsafe { hstmt.detached_connection() };
     let executed = match &hstmt.stmt {
         Some(stmt) => stmt.execute(conn, &hstmt.param_desc.values),
@@ -235,16 +252,32 @@ fn run_statement(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
         }
     };
 
-    // DuckDB executes a statement as its result is read: read it in full, which frees the connection
-    let prefetch_ret = odbc_fetch::prefetch(hstmt, &mut res);
-    if !SQL_SUCCEEDED(prefetch_ret) {
-        return prefetch_ret;
-    }
+    // DuckDB executes a statement as its result is read. Only the result of a query is streamed, as DuckDB does: any
+    // other statement is run to its end here. A result that is not streamed is read in full, which frees the connection;
+    // so is a streamed one that ends within its first rows, and its statement is complete as well then.
+    let stream_result = hstmt.dbc().stream_results()
+        && hstmt
+            .stmt
+            .as_ref()
+            .is_some_and(|stmt| stmt.statement_type == StatementType::Select);
+    let max_rows = if stream_result {
+        odbc_fetch::STREAM_READ_AHEAD_ROWS
+    } else {
+        usize::MAX
+    };
+    let finished = match odbc_fetch::prefetch(hstmt, &mut res, max_rows) {
+        Ok(finished) => finished,
+        Err(ret) => return ret,
+    };
     if let Err(error) = read_result_schema(hstmt, &res) {
         hstmt.odbc_fetcher.clear_chunks();
         hstmt.result_error = error.message().to_owned();
         let msg = hstmt.result_error.clone();
         return hstmt.set_diag(SQL_ERROR, "SingleExecuteStmt", &msg, SqlState::ST_HY000);
+    }
+    if !finished {
+        // the rest of the result is read as it is fetched, it stays open on the connection until then
+        connection.stream(&hstmt.odbc_fetcher.stream, res);
     }
     hstmt.has_result = true;
     SQL_SUCCESS
@@ -252,9 +285,13 @@ fn run_statement(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
 
 /// Executes the statement once, with the next parameter set.
 pub(crate) fn single_execute_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
-    hstmt.has_result = false;
-    hstmt.result_error.clear();
-    hstmt.odbc_fetcher.clear_chunks();
+    let state = Arc::clone(&hstmt.state);
+    single_execute(hstmt, &mut state.lock())
+}
+
+// The parameter values are created through the connection too, which then runs the statement.
+fn single_execute(hstmt: &mut OdbcHandleStmt, connection: &mut ConnectionGuard<'_>) -> SQLRETURN {
+    hstmt.clear_result_holding(connection);
 
     hstmt.open = false;
     // SAFETY: the application keeps SQL_ATTR_ROWS_FETCHED_PTR writable.
@@ -269,15 +306,16 @@ pub(crate) fn single_execute_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
         return ret;
     }
 
-    let run_ret = run_statement(hstmt);
+    if let Err(ret) = acquire_connection(hstmt, connection, "SingleExecuteStmt") {
+        return ret;
+    }
+    let run_ret = run_statement(hstmt, connection);
     // also when the statement failed: e.g. a COMMIT that failed rolled the transaction back
     let statement_type = hstmt
         .stmt
         .as_ref()
-        .map_or(duckdb_neo::query_result::StatementType::Invalid, |s| {
-            s.statement_type
-        });
-    if let Err(error) = hstmt.dbc().after_statement(statement_type) {
+        .map_or(StatementType::Invalid, |s| s.statement_type);
+    if let Err(error) = connection.after_statement(statement_type) {
         return hstmt.set_diag(
             SQL_ERROR,
             "SingleExecuteStmt",
@@ -1201,6 +1239,13 @@ pub(crate) fn exec_direct_stmt(hstmt: &mut OdbcHandleStmt, query: impl AsRef<[u8
     let mut success_with_info = false;
     prepare_query(hstmt);
 
+    // the statements are run one after the other, not interleaved with other statements of the connection
+    let state = Arc::clone(&hstmt.state);
+    let mut connection = state.lock();
+    if let Err(ret) = acquire_connection(hstmt, &mut connection, "SQLExecDirect") {
+        return ret;
+    }
+
     // parse all the statements before running any of them
     let statements = match parse_query(hstmt, query.as_ref()) {
         Ok(statements) => statements,
@@ -1224,7 +1269,7 @@ pub(crate) fn exec_direct_stmt(hstmt: &mut OdbcHandleStmt, query: impl AsRef<[u8
             success_with_info = true;
         }
 
-        ret = batch_execute_stmt(hstmt);
+        ret = batch_execute(hstmt, &mut connection);
         if !SQL_SUCCEEDED(ret) {
             return ret;
         } else if ret == SQL_SUCCESS_WITH_INFO {
@@ -1241,6 +1286,14 @@ pub(crate) fn exec_direct_stmt(hstmt: &mut OdbcHandleStmt, query: impl AsRef<[u8
 /// SQLPrepare: prepares the single statement in `query`.
 pub(crate) fn prepare_stmt(hstmt: &mut OdbcHandleStmt, query: impl AsRef<[u8]>) -> SQLRETURN {
     prepare_query(hstmt);
+
+    // preparing and binding the statement run on the connection
+    let state = Arc::clone(&hstmt.state);
+    let mut connection = state.lock();
+    if let Err(ret) = acquire_connection(hstmt, &mut connection, "SQLPrepare") {
+        return ret;
+    }
+
     let statement =
         parse_query(hstmt, query.as_ref()).and_then(|mut statements| match statements.len() {
             1 => Ok(statements.remove(0)),
@@ -1315,8 +1368,8 @@ pub(crate) fn bind_parameter_stmt(
     SQL_SUCCESS
 }
 
-/// SQLCancel: interrupts the statement running on the connection. It is called from another thread while the
-/// statement runs, so it reads the handles through raw pointers only and leaves their diagnostics alone.
+/// SQLCancel, see [`crate::connection_state::ConnectionState::cancel`]. It is called from another thread while the
+/// statement runs, so it reads the handle through raw pointers only and does not change it, not even its diagnostics.
 ///
 /// # Safety
 /// `handle` must be null or point to readable memory of at least the size of a handle header.
@@ -1328,21 +1381,18 @@ pub(crate) unsafe fn cancel_stmt(handle: SQLHANDLE) -> SQLRETURN {
         return SQL_INVALID_HANDLE;
     }
     let stmt = handle.cast::<OdbcHandleStmt>();
-    // SAFETY: a live statement handle; its connection handle outlives it, and the interrupt handle is Sync.
-    unsafe {
-        let dbc = std::ptr::addr_of!((*stmt).dbc).read();
-        if !dbc.is_null()
-            && let Some(interrupt) = &*std::ptr::addr_of!((*dbc).interrupt)
-        {
-            let _ = interrupt.interrupt();
-            return SQL_SUCCESS;
-        }
-        // not connected, so nothing runs: reported as by the other statement functions
-        match convert_hstmt(handle) {
-            Ok(_) => SQL_SUCCESS,
-            Err(ret) => ret,
-        }
+    // SAFETY: a live statement handle; both fields are set when it is allocated and do not change.
+    let (state, stream) = unsafe {
+        (
+            &**std::ptr::addr_of!((*stmt).state),
+            &**std::ptr::addr_of!((*stmt).odbc_fetcher.stream),
+        )
+    };
+    if !state.is_connected() {
+        return SQL_ERROR;
     }
+    state.cancel(stream);
+    SQL_SUCCESS
 }
 
 pub(crate) fn close_stmt(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {

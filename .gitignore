@@ -5,6 +5,7 @@
 /configure
 /target
 /scripts/__pycache__
+/test/stream/__pycache__
 /*.db
 /test/tests/dotnet-linux/bin
 /test/tests/dotnet-linux/obj

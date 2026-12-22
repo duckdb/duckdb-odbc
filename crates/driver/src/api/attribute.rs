@@ -220,7 +220,7 @@ unsafe fn get_connect_attr_internal(
         match attribute {
             SQL_ATTR_AUTOCOMMIT => {
                 store_with_length::<SQLUINTEGER, SQLINTEGER>(
-                    SQLUINTEGER::from(dbc.autocommit),
+                    SQLUINTEGER::from(dbc.autocommit()),
                     value_ptr,
                     string_length_ptr,
                 );
@@ -377,7 +377,7 @@ unsafe fn set_connect_attr_internal(
         // SAFETY: the application passes its handle.
         let dbc = try_handle!(unsafe { convert_dbc_before_connection(connection_handle) });
         dbc.base.odbc_diagnostic.clean();
-        dbc.ansi_app = value_ptr as usize != SQL_AA_FALSE as usize;
+        dbc.set_ansi_app(value_ptr as usize != SQL_AA_FALSE as usize);
         return SQL_SUCCESS;
     }
     // SAFETY: the application passes its handle.
@@ -399,7 +399,7 @@ unsafe fn set_connect_attr_internal(
                 }
             } else if value == SQL_ATTR_METADATA_ID as usize {
                 // a value of SQL_ATTR_AUTOCOMMIT equal to the id of SQL_ATTR_METADATA_ID sets that attribute
-                dbc.sql_attr_metadata_id = sql_pointer_to_sql_uinteger(value_ptr);
+                dbc.set_metadata_id(sql_pointer_to_sql_uinteger(value_ptr));
             }
             SQL_SUCCESS
         }
@@ -443,7 +443,7 @@ unsafe fn set_connect_attr_internal(
         ),
         SQL_ATTR_CONNECTION_TIMEOUT => SQL_SUCCESS,
         SQL_ATTR_CURRENT_CATALOG => {
-            if dbc.conn.is_some() {
+            if dbc.is_connected() {
                 return set_diagnostic_record(
                     dbc,
                     SQL_ERROR,

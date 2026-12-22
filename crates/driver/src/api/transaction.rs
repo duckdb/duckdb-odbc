@@ -29,7 +29,8 @@ pub unsafe extern "system" fn SQLEndTran(
         // SAFETY: the application passes its handle.
         let dbc = try_handle!(unsafe { convert_connection(handle) });
         match completion_type {
-            // the results were read in full when their statements were executed: they can still be fetched after
+            // the results can still be fetched after: they are read in full when their statements are executed, or, for
+            // the one that is still streamed, before the transaction ends
             SQL_COMMIT | SQL_ROLLBACK => match dbc.end_transaction(completion_type == SQL_COMMIT) {
                 Ok(()) => SQL_SUCCESS,
                 Err(error) => {

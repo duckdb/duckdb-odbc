@@ -4,9 +4,9 @@ use crate::descriptor::OdbcHandleDesc;
 use crate::driver::free_handle;
 use crate::entry::{guarded, guarded_on};
 use crate::handle_functions::{
-    convert_dbc_before_connection, convert_environment, convert_hstmt, try_handle,
+    convert_dbc_before_connection, convert_environment, convert_hstmt, try_handle, typed_handle_ptr,
 };
-use crate::handles::{OdbcHandleDbc, OdbcHandleEnv, OdbcHandleStmt};
+use crate::handles::{OdbcHandleDbc, OdbcHandleEnv, OdbcHandleStmt, OdbcHandleType};
 use crate::statement_functions;
 
 #[unsafe(no_mangle)]
@@ -33,8 +33,11 @@ pub unsafe extern "system" fn SQLAllocHandle(
                 }
                 SQL_HANDLE_ENV => Box::into_raw(Box::new(OdbcHandleEnv::new())).cast(),
                 SQL_HANDLE_STMT => {
-                    let dbc: *mut OdbcHandleDbc =
-                        try_handle!(convert_dbc_before_connection(input_handle));
+                    // not borrowed: other threads may be allocating statements too
+                    let dbc = try_handle!(typed_handle_ptr::<OdbcHandleDbc>(
+                        input_handle,
+                        OdbcHandleType::Dbc
+                    ));
                     OdbcHandleStmt::alloc(dbc).cast()
                 }
                 _ => return SQL_INVALID_HANDLE,

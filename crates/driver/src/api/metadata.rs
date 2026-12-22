@@ -86,7 +86,7 @@ unsafe fn tables_internal(
     // SAFETY: the application passes its handle and strings.
     unsafe {
         let hstmt = try_handle!(convert_hstmt(statement_handle));
-        let metadata_id = hstmt.dbc().sql_attr_metadata_id;
+        let metadata_id = hstmt.dbc().metadata_id();
 
         let arguments = (|| -> OdbcResult<[String; 4]> {
             Ok([
@@ -258,7 +258,7 @@ unsafe fn columns_internal(
     // SAFETY: the application passes its handle and strings.
     unsafe {
         let hstmt = try_handle!(convert_hstmt(statement_handle));
-        let metadata_id = hstmt.dbc().sql_attr_metadata_id;
+        let metadata_id = hstmt.dbc().metadata_id();
 
         let arguments = (|| -> OdbcResult<[String; 4]> {
             Ok([

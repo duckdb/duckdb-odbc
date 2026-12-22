@@ -38,6 +38,9 @@ const IGNORE_KEYS: &[&str] = &[
 // The encoding of the SQL_C_CHAR data: 'auto', 'utf8', 'system' or the number of a code page.
 const ANSI_CODEPAGE_OPTION: &str = "ansi_codepage";
 
+// Whether the query results are streamed: 'true' (default) or 'false'.
+const STREAM_RESULTS_OPTION: &str = "odbc_stream_results";
+
 /// The environment of every instance the driver creates: database files are shared within an environment.
 pub(crate) fn environment() -> OdbcResult<&'static Environment> {
     static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
@@ -174,6 +177,7 @@ impl<'a> Connect<'a> {
             session_init::SQL_FILE_OPTION,
             session_init::SQL_FILE_SHA256_OPTION,
             ANSI_CODEPAGE_OPTION,
+            STREAM_RESULTS_OPTION,
         ] {
             seen_config_options.insert(name.to_owned(), false);
         }
@@ -271,7 +275,8 @@ impl<'a> Connect<'a> {
             }
         }
         // the DSN is needed to read from the odbc.ini file
-        self.dbc.dsn = self.get_option_from_config_map("dsn", "");
+        self.dbc
+            .set_data_source_name(self.get_option_from_config_map("dsn", ""));
         if self.success_with_info {
             SQL_SUCCESS_WITH_INFO
         } else {
@@ -281,10 +286,11 @@ impl<'a> Connect<'a> {
 
     // An unreadable entry is reported but does not fail the connection; a value that is not UTF-8 does.
     fn read_from_ini_file(&mut self) -> Result<(), SQLRETURN> {
-        if self.dbc.dsn.is_empty() {
+        let dsn = self.dbc.get_data_source_name();
+        if dsn.is_empty() {
             return Ok(());
         }
-        let dsn_bytes = self.dbc.dsn.as_bytes();
+        let dsn_bytes = dsn.as_bytes();
         let dsn_bytes = &dsn_bytes[..dsn_bytes
             .iter()
             .position(|&b| b == 0)
@@ -358,7 +364,7 @@ impl<'a> Connect<'a> {
         let value = string_util::lower(&string_util::trim_string(&option));
         let codepage = match value.as_str() {
             "" | "auto" => {
-                self.dbc.ansi_codepage = None;
+                self.dbc.set_ansi_codepage(None);
                 return Ok(());
             }
             "utf8" | "utf-8" => Some(widechar::CODEPAGE_UTF8),
@@ -387,7 +393,25 @@ impl<'a> Connect<'a> {
             );
             return Err(self.set_diag(SQL_ERROR, &msg, SqlState::ST_HY024));
         }
-        self.dbc.ansi_codepage = Some(codepage);
+        self.dbc.set_ansi_codepage(Some(codepage));
+        Ok(())
+    }
+
+    // Enables or disables the streaming of the query results from the 'odbc_stream_results' option.
+    fn set_stream_results(&mut self) -> Result<(), SQLRETURN> {
+        let option = self.get_option_from_config_map(STREAM_RESULTS_OPTION, "");
+        let value = string_util::lower(&string_util::trim_string(&option));
+        let stream_results = match value.as_str() {
+            "" | "true" | "1" | "t" | "on" | "yes" | "y" => true,
+            "false" | "0" | "f" | "off" | "no" | "n" => false,
+            _ => {
+                let msg = format!(
+                    "Invalid value '{option}' of the option '{STREAM_RESULTS_OPTION}', expected 'true' or 'false'"
+                );
+                return Err(self.set_diag(SQL_ERROR, &msg, SqlState::ST_HY024));
+            }
+        };
+        self.dbc.set_stream_results(stream_results);
         Ok(())
     }
 
@@ -404,13 +428,16 @@ impl<'a> Connect<'a> {
 
     /// Opens the database and the connection.
     pub(crate) fn set_connection(&mut self) -> SQLRETURN {
-        if self.dbc.conn.is_some() {
+        if self.dbc.is_connected() {
             return self.set_diag(SQL_ERROR, "Connection name in use", SqlState::ST_08002);
         }
         if let Err(ret) = self.read_from_ini_file() {
             return ret;
         }
         if let Err(ret) = self.set_ansi_codepage() {
+            return ret;
+        }
+        if let Err(ret) = self.set_stream_results() {
             return ret;
         }
         let database = self.get_option_from_config_map("database", IN_MEMORY_PATH);
@@ -435,6 +462,7 @@ impl<'a> Connect<'a> {
             session_init::SQL_FILE_OPTION,
             session_init::SQL_FILE_SHA256_OPTION,
             ANSI_CODEPAGE_OPTION,
+            STREAM_RESULTS_OPTION,
             "enable_external_access",
         ] {
             self.config_map.remove(name);
@@ -554,17 +582,14 @@ impl<'a> Connect<'a> {
                 conn.config()?
                     .set_text(name, value, SettingScope::Session)?;
             }
-            if !self.dbc.autocommit {
+            if !self.dbc.autocommit() {
                 // manual-commit mode: there is always an open transaction
                 conn.execute("BEGIN TRANSACTION", Parameters::None)?;
             }
             Ok(conn)
         })();
-        match connected {
-            Ok(conn) => self.dbc.set_connection(conn, db),
-            Err(error) => {
-                return self.set_diag(SQL_ERROR, error.message(), SqlState::ST_IM003);
-            }
+        if let Err(error) = connected.and_then(|conn| self.dbc.set_connection(conn, db)) {
+            return self.set_diag(SQL_ERROR, error.message(), SqlState::ST_IM003);
         }
 
         let mut ret = SQL_SUCCESS;
