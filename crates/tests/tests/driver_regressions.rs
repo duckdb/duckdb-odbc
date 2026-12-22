@@ -404,7 +404,14 @@ fn a_database_file_spills_next_to_itself() {
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
     }
-    data_check(hstmt, 1, &format!("{}/spill.db.tmp", tmpdir.path));
+    // DuckDB resolves symbolic links in the path, such as /var on macOS
+    let dir = if cfg!(windows) {
+        tmpdir.path.clone()
+    } else {
+        let resolved = std::fs::canonicalize(&tmpdir.path).unwrap();
+        resolved.to_str().unwrap().to_string()
+    };
+    data_check(hstmt, 1, &format!("{dir}/spill.db.tmp"));
     free_stmt(hstmt);
     disconnect_from_database(env, dbc);
 }
