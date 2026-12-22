@@ -5,8 +5,8 @@ use crate::descriptor::OdbcHandleDesc;
 use crate::diagnostic::SqlState;
 use crate::entry::guarded_on;
 use crate::handle_functions::{
-    convert_connection, convert_descriptor, convert_environment, convert_hstmt,
-    set_diagnostic_record, try_handle,
+    convert_connection, convert_dbc_before_connection, convert_descriptor, convert_environment,
+    convert_hstmt, set_diagnostic_record, try_handle,
 };
 use crate::handles::{OdbcHandleDbc, OdbcHandleStmt};
 use crate::odbc_utils::{
@@ -369,6 +369,15 @@ unsafe fn set_connect_attr_internal(
         attribute,
         SQL_ATTR_LOGIN_TIMEOUT | SQL_ATTR_ODBC_CURSORS | SQL_ATTR_PACKET_SIZE | VENDOR_MSJET
     ) {
+        return SQL_SUCCESS;
+    }
+    if attribute == SQL_ATTR_ANSI_APP {
+        // Set by the driver manager when the application connects, to tell whether it uses the ANSI API: the
+        // SQL_C_CHAR data of such an application is in the ANSI code page, see the 'ansi_codepage' option
+        // SAFETY: the application passes its handle.
+        let dbc = try_handle!(unsafe { convert_dbc_before_connection(connection_handle) });
+        dbc.base.odbc_diagnostic.clean();
+        dbc.ansi_app = value_ptr as usize != SQL_AA_FALSE as usize;
         return SQL_SUCCESS;
     }
     // SAFETY: the application passes its handle.

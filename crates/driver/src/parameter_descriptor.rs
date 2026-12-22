@@ -590,11 +590,26 @@ fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<S
     // SAFETY: the application's bound buffers hold the parameter sets of the bound C types.
     let value = unsafe {
         if text_c_type {
-            read_string_param(conn, &src, c_type == SQL_C_WCHAR)?
+            let encoding = if c_type == SQL_C_WCHAR {
+                StringEncoding::Utf16
+            } else {
+                StringEncoding::CodePage(stmt.dbc().char_codepage())
+            };
+            read_string_param(conn, &src, encoding)?
         } else {
             match sql_type {
-                SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR => read_string_param(conn, &src, false)?,
-                SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => read_string_param(conn, &src, true)?,
+                SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR => {
+                    // the default C type of the character SQL types is SQL_C_CHAR
+                    let codepage = if c_type == SQL_C_DEFAULT {
+                        stmt.dbc().char_codepage()
+                    } else {
+                        widechar::CODEPAGE_UTF8
+                    };
+                    read_string_param(conn, &src, StringEncoding::CodePage(codepage))?
+                }
+                SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => {
+                    read_string_param(conn, &src, StringEncoding::Utf16)?
+                }
                 SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => {
                     let blob_len = src.ind() as u32 as usize;
                     let blob = std::slice::from_raw_parts(src.element(), blob_len).to_vec();
@@ -612,32 +627,50 @@ fn set_value_internal(stmt: &mut OdbcHandleStmt, rec_idx: usize) -> OdbcResult<S
     Ok(PARAM_SUCCESS)
 }
 
+// The encoding of a bound string buffer.
+#[derive(Clone, Copy)]
+enum StringEncoding {
+    CodePage(u32),
+    Utf16,
+}
+
 // An SQL_NTS indicator is replaced by the length in bytes.
 // Safety: the buffer must hold the strings of the parameter sets, the indicator be writable.
-unsafe fn read_string_param(conn: &Connection, src: &ParamSource, wide: bool) -> OdbcResult<Value> {
+unsafe fn read_string_param(
+    conn: &Connection,
+    src: &ParamSource,
+    encoding: StringEncoding,
+) -> OdbcResult<Value> {
     let element = src.element();
     // SAFETY: guaranteed by the caller; wide strings are read unit by unit, as an element need not be aligned.
     unsafe {
-        if wide {
-            let unit = |idx: usize| element.cast::<SQLWCHAR>().add(idx).read_unaligned();
-            if src.ind() == SQL_NTS as SQLLEN {
-                let len = (0..).take_while(|&idx| unit(idx) != 0).count();
-                src.ind_ptr
-                    .write_unaligned((len * size_of::<SQLWCHAR>()) as SQLLEN);
+        match encoding {
+            StringEncoding::Utf16 => {
+                let unit = |idx: usize| element.cast::<SQLWCHAR>().add(idx).read_unaligned();
+                if src.ind() == SQL_NTS as SQLLEN {
+                    let len = (0..).take_while(|&idx| unit(idx) != 0).count();
+                    src.ind_ptr
+                        .write_unaligned((len * size_of::<SQLWCHAR>()) as SQLLEN);
+                }
+                let utf16_len = usize::try_from(src.ind()).unwrap_or(0) / size_of::<SQLWCHAR>();
+                let utf16: Vec<SQLWCHAR> = (0..utf16_len).map(unit).collect();
+                let (utf8, _) = widechar::utf16_to_utf8_lenient(&utf16);
+                create_varchar(conn, &utf8)
             }
-            let utf16_len = usize::try_from(src.ind()).unwrap_or(0) / size_of::<SQLWCHAR>();
-            let utf16: Vec<SQLWCHAR> = (0..utf16_len).map(unit).collect();
-            let (utf8, _) = widechar::utf16_to_utf8_lenient(&utf16);
-            create_varchar(conn, &utf8)
-        } else {
-            if src.ind() == SQL_NTS as SQLLEN {
-                let len = std::ffi::CStr::from_ptr(element.cast()).to_bytes().len();
-                src.ind_ptr.write_unaligned(len as SQLLEN);
+            StringEncoding::CodePage(codepage) => {
+                if src.ind() == SQL_NTS as SQLLEN {
+                    let len = std::ffi::CStr::from_ptr(element.cast()).to_bytes().len();
+                    src.ind_ptr.write_unaligned(len as SQLLEN);
+                }
+                let bytes = convert_sqlchar_to_bytes(element, src.ind() as SQLINTEGER);
+                let Some(utf8) = widechar::codepage_to_utf8(codepage, bytes) else {
+                    return Err(format!(
+                        "Could not convert the character data from the code page {codepage}"
+                    )
+                    .into());
+                };
+                create_varchar(conn, &utf8)
             }
-            create_varchar(
-                conn,
-                &convert_sqlchar_to_bytes(element, src.ind() as SQLINTEGER),
-            )
         }
     }
 }

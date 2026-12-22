@@ -22,6 +22,7 @@ use crate::common::{
 use crate::diagnostic::SqlState;
 use crate::handle_functions::set_diagnostic_record;
 use crate::handles::OdbcHandleDbc;
+use crate::widechar;
 
 const ROW_DEL: char = ';';
 const KEY_VAL_DEL: char = '=';
@@ -33,6 +34,9 @@ const IGNORE_KEYS: &[&str] = &[
     "uid",                // used by default for ODBC sources in Excel
     "pwd",                // likewise uid
 ];
+
+// The encoding of the SQL_C_CHAR data: 'auto', 'utf8', 'system' or the number of a code page.
+const ANSI_CODEPAGE_OPTION: &str = "ansi_codepage";
 
 /// The environment of every instance the driver creates: database files are shared within an environment.
 pub(crate) fn environment() -> OdbcResult<&'static Environment> {
@@ -169,6 +173,7 @@ impl<'a> Connect<'a> {
             "dsn",
             session_init::SQL_FILE_OPTION,
             session_init::SQL_FILE_SHA256_OPTION,
+            ANSI_CODEPAGE_OPTION,
         ] {
             seen_config_options.insert(name.to_owned(), false);
         }
@@ -347,6 +352,45 @@ impl<'a> Connect<'a> {
             .unwrap_or_default()
     }
 
+    // Sets the encoding of the SQL_C_CHAR data from the 'ansi_codepage' option.
+    fn set_ansi_codepage(&mut self) -> Result<(), SQLRETURN> {
+        let option = self.get_option_from_config_map(ANSI_CODEPAGE_OPTION, "");
+        let value = string_util::lower(&string_util::trim_string(&option));
+        let codepage = match value.as_str() {
+            "" | "auto" => {
+                self.dbc.ansi_codepage = None;
+                return Ok(());
+            }
+            "utf8" | "utf-8" => Some(widechar::CODEPAGE_UTF8),
+            "system" => Some(widechar::codepage_system()),
+            // the digits are checked as parsing accepts a sign
+            number if number.len() <= 5 && number.bytes().all(|b| b.is_ascii_digit()) => {
+                number.parse().ok()
+            }
+            _ => None,
+        };
+        let Some(codepage) = codepage else {
+            let msg = format!(
+                "Invalid value '{option}' of the option '{ANSI_CODEPAGE_OPTION}', expected 'auto', 'utf8', \
+                 'system' or the number of a code page"
+            );
+            return Err(self.set_diag(SQL_ERROR, &msg, SqlState::ST_HY024));
+        };
+        if !widechar::codepage_supported(codepage) {
+            let reason = if cfg!(windows) {
+                "it is not installed or does not leave ASCII characters as is"
+            } else {
+                "character data is converted to a code page on Windows only"
+            };
+            let msg = format!(
+                "The code page {codepage} of the option '{ANSI_CODEPAGE_OPTION}' is not supported: {reason}"
+            );
+            return Err(self.set_diag(SQL_ERROR, &msg, SqlState::ST_HY024));
+        }
+        self.dbc.ansi_codepage = Some(codepage);
+        Ok(())
+    }
+
     // Back slashes are not accepted in 'allowed_paths' or 'allowed_directories'.
     fn normalize_windows_path_separators(&mut self, option_name: &str) {
         if cfg!(windows) {
@@ -364,6 +408,9 @@ impl<'a> Connect<'a> {
             return self.set_diag(SQL_ERROR, "Connection name in use", SqlState::ST_08002);
         }
         if let Err(ret) = self.read_from_ini_file() {
+            return ret;
+        }
+        if let Err(ret) = self.set_ansi_codepage() {
             return ret;
         }
         let database = self.get_option_from_config_map("database", IN_MEMORY_PATH);
@@ -387,6 +434,7 @@ impl<'a> Connect<'a> {
             "dsn",
             session_init::SQL_FILE_OPTION,
             session_init::SQL_FILE_SHA256_OPTION,
+            ANSI_CODEPAGE_OPTION,
             "enable_external_access",
         ] {
             self.config_map.remove(name);

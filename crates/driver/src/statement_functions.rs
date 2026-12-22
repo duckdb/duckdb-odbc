@@ -28,6 +28,7 @@ use crate::odbc_fetch;
 use crate::odbc_interval;
 use crate::odbc_utils;
 use crate::parameter_descriptor;
+use crate::widechar;
 
 pub(crate) fn prepare_query(hstmt: &mut OdbcHandleStmt) {
     hstmt.stmt = None;
@@ -907,10 +908,20 @@ unsafe fn get_variable_data(
             };
             (blob, 0)
         }
-        _ => (
-            value_to_string(hstmt.dbc().connection(), val)?.into_bytes(),
-            1,
-        ),
+        _ => {
+            let val_str = value_to_string(hstmt.dbc().connection(), val)?;
+            // the application may expect the data in an ANSI code page instead of UTF-8
+            let codepage = hstmt.dbc().char_codepage();
+            let Some(converted) = widechar::utf8_to_codepage(codepage, val_str.into_bytes()) else {
+                return Ok(hstmt.set_diag(
+                    SQL_ERROR,
+                    "SQLGetData",
+                    &format!("Could not convert the character data to the code page {codepage}"),
+                    SqlState::ST_22018,
+                ));
+            };
+            (converted, 1)
+        }
     };
     // SAFETY: forwarded from the caller.
     Ok(unsafe {

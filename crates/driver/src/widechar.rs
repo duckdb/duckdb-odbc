@@ -1,5 +1,6 @@
 //! UTF-8 ⇄ UTF-16 conversion for the wide (`*W`) entry points. Invalid input is replaced with U+FFFD rather than
-//! rejected, and the position of the first invalid unit is reported.
+//! rejected, and the position of the first invalid unit is reported. Also the conversion between UTF-8 and the Windows
+//! code page of the narrow character data of an application.
 
 use odbc_defs::{
     SQL_NTS, SQL_SUCCEEDED, SQLCHAR, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT, SQLWCHAR,
@@ -254,6 +255,175 @@ pub(crate) unsafe fn utf16_write_str(
         }
     }
     len_chars
+}
+
+/// The UTF-8 code page: character data in it is exchanged with the application as is.
+pub(crate) const CODEPAGE_UTF8: u32 = 65001;
+
+#[cfg(windows)]
+mod codepage {
+    use std::ffi::{c_char, c_int};
+    use std::ptr::{null, null_mut};
+
+    const WC_NO_BEST_FIT_CHARS: u32 = 0x400;
+    const ERROR_INVALID_FLAGS: u32 = 1004;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetACP() -> u32;
+        fn GetLastError() -> u32;
+        fn IsValidCodePage(code_page: u32) -> c_int;
+        fn MultiByteToWideChar(
+            code_page: u32,
+            flags: u32,
+            multi_byte_str: *const c_char,
+            multi_byte_len: c_int,
+            wide_char_str: *mut u16,
+            wide_char_len: c_int,
+        ) -> c_int;
+        fn WideCharToMultiByte(
+            code_page: u32,
+            flags: u32,
+            wide_char_str: *const u16,
+            wide_char_len: c_int,
+            multi_byte_str: *mut c_char,
+            multi_byte_len: c_int,
+            default_char: *const c_char,
+            used_default_char: *mut c_int,
+        ) -> c_int;
+    }
+
+    pub(super) fn system() -> u32 {
+        // SAFETY: takes no arguments.
+        unsafe { GetACP() }
+    }
+
+    pub(super) fn is_valid(codepage: u32) -> bool {
+        // SAFETY: any number may be passed.
+        unsafe { IsValidCodePage(codepage) != 0 }
+    }
+
+    // The length a conversion function returned: 0 is a failure, as the input is not empty.
+    fn converted_len(len: c_int) -> Option<usize> {
+        usize::try_from(len).ok().filter(|&len| len > 0)
+    }
+
+    pub(super) fn from_utf16(codepage: u32, units: &[u16]) -> Option<Vec<u8>> {
+        if units.is_empty() {
+            return Some(Vec::new());
+        }
+        // the conversion functions take the lengths as ints
+        let units_len = c_int::try_from(units.len()).ok()?;
+        let convert = |flags: u32, out: *mut u8, out_len: c_int| {
+            // SAFETY: the lengths are those of the buffers; with a zero length the output is only measured.
+            unsafe {
+                WideCharToMultiByte(
+                    codepage,
+                    flags,
+                    units.as_ptr(),
+                    units_len,
+                    out.cast(),
+                    out_len,
+                    null(),
+                    null_mut(),
+                )
+            }
+        };
+        // Characters that the code page does not have are replaced with its default character, once for each UTF-16
+        // code unit. They are not replaced with a similar character ("best fit"), which could turn data into
+        // characters that mean something to the application, such as a fullwidth apostrophe into an apostrophe.
+        let mut flags = WC_NO_BEST_FIT_CHARS;
+        let mut out_len = convert(flags, null_mut(), 0);
+        // SAFETY: takes no arguments.
+        if out_len <= 0 && unsafe { GetLastError() } == ERROR_INVALID_FLAGS {
+            // some code pages, such as GB18030 and the ISO-2022 ones, take no flags
+            flags = 0;
+            out_len = convert(flags, null_mut(), 0);
+        }
+        let mut out = vec![0u8; converted_len(out_len)?];
+        let written = convert(flags, out.as_mut_ptr(), out_len);
+        out.truncate(converted_len(written)?);
+        Some(out)
+    }
+
+    pub(super) fn to_utf16(codepage: u32, bytes: &[u8]) -> Option<Vec<u16>> {
+        if bytes.is_empty() {
+            return Some(Vec::new());
+        }
+        let bytes_len = c_int::try_from(bytes.len()).ok()?;
+        let convert = |out: *mut u16, out_len: c_int| {
+            // SAFETY: as in from_utf16.
+            unsafe {
+                MultiByteToWideChar(codepage, 0, bytes.as_ptr().cast(), bytes_len, out, out_len)
+            }
+        };
+        let out_len = convert(null_mut(), 0);
+        let mut out = vec![0u16; converted_len(out_len)?];
+        let written = convert(out.as_mut_ptr(), out_len);
+        out.truncate(converted_len(written)?);
+        Some(out)
+    }
+}
+
+// Only Windows has code pages.
+#[cfg(not(windows))]
+mod codepage {
+    pub(super) fn system() -> u32 {
+        super::CODEPAGE_UTF8
+    }
+
+    pub(super) fn is_valid(_codepage: u32) -> bool {
+        false
+    }
+
+    pub(super) fn from_utf16(_codepage: u32, _units: &[u16]) -> Option<Vec<u8>> {
+        None
+    }
+
+    pub(super) fn to_utf16(_codepage: u32, _bytes: &[u8]) -> Option<Vec<u16>> {
+        None
+    }
+}
+
+/// The code page of the narrow character data of the process: the ANSI code page on Windows, UTF-8 elsewhere.
+pub(crate) fn codepage_system() -> u32 {
+    codepage::system()
+}
+
+/// Whether narrow character data can be converted to and from the code page. Besides UTF-8 these are the code pages of
+/// Windows that leave ASCII as is, such as the ANSI ones.
+pub(crate) fn codepage_supported(codepage: u32) -> bool {
+    if codepage == CODEPAGE_UTF8 {
+        return true;
+    }
+    if !codepage::is_valid(codepage) {
+        return false;
+    }
+    // ASCII strings are not converted, so the code page must leave ASCII as is in both directions
+    let ascii: Vec<u8> = (1..0x80).collect();
+    let ascii_utf16: Vec<u16> = (1..0x80).collect();
+    codepage::from_utf16(codepage, &ascii_utf16).as_ref() == Some(&ascii)
+        && codepage::to_utf16(codepage, &ascii).as_ref() == Some(&ascii_utf16)
+}
+
+/// The UTF-8 text `bytes` in the code page, `None` if the conversion failed. Characters that the code page does not
+/// have are replaced.
+pub(crate) fn utf8_to_codepage(codepage: u32, bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if codepage == CODEPAGE_UTF8 || bytes.is_ascii() {
+        return Some(bytes);
+    }
+    let (utf16, _) = utf8_to_utf16_lenient(&bytes);
+    codepage::from_utf16(codepage, &utf16)
+}
+
+/// The text `bytes` in the code page as UTF-8, `None` if the conversion failed.
+pub(crate) fn codepage_to_utf8(codepage: u32, bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if codepage == CODEPAGE_UTF8 || bytes.is_ascii() {
+        return Some(bytes);
+    }
+    let utf16 = codepage::to_utf16(codepage, &bytes)?;
+    let (utf8, _) = utf16_to_utf8_lenient(&utf16);
+    Some(utf8)
 }
 
 /// The UTF-8 conversion of a wide input string argument.

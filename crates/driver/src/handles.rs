@@ -39,6 +39,7 @@ use crate::odbc_fetch::OdbcFetch;
 use crate::odbc_utils;
 use crate::parameter_descriptor::ParameterDescriptor;
 use crate::row_descriptor::RowDescriptor;
+use crate::widechar;
 
 // Marks a live handle; cleared when the handle is freed.
 const HANDLE_MAGIC: u32 = 0x4455_4B4F;
@@ -185,6 +186,11 @@ pub(crate) struct OdbcHandleDbc {
     pub(crate) vec_stmt_ref: Vec<*mut OdbcHandleStmt>,
     /// The descriptors the application allocated on the connection.
     pub(crate) vec_desc_ref: Vec<*mut OdbcHandleDesc>,
+    /// Whether the application uses the ANSI API, which the driver manager tells with SQL_ATTR_ANSI_APP.
+    pub(crate) ansi_app: bool,
+    /// The code page the 'ansi_codepage' connection option sets, `None` by default ('auto'): see
+    /// [`OdbcHandleDbc::char_codepage`].
+    pub(crate) ansi_codepage: Option<u32>,
 }
 
 impl AsOdbcHandle for OdbcHandleDbc {
@@ -207,6 +213,19 @@ impl OdbcHandleDbc {
             dsn: String::new(),
             vec_stmt_ref: Vec::new(),
             vec_desc_ref: Vec::new(),
+            ansi_app: false,
+            ansi_codepage: None,
+        }
+    }
+
+    /// The code page of the character data the application binds as SQL_C_CHAR, which the driver converts to and
+    /// from UTF-8: the one of the 'ansi_codepage' connection option; without it the code page of the system for an
+    /// ANSI application, and UTF-8 for any other.
+    pub(crate) fn char_codepage(&self) -> u32 {
+        match self.ansi_codepage {
+            Some(codepage) => codepage,
+            None if self.ansi_app => widechar::codepage_system(),
+            None => widechar::CODEPAGE_UTF8,
         }
     }
 
