@@ -57,20 +57,16 @@ env:
   CCACHE_MAXSIZE: 1G
 
 jobs:
-  odbc-linux:
+  # The other jobs wait for this one, so that a broken change fails early and once.
+  odbc-linux-amd64:
     name: Linux (${{ matrix.arch }})
     strategy:
-      fail-fast: false
       matrix:
         include:
           - arch: amd64
-            runner: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-latest' }}
             image: quay.io/pypa/manylinux_2_28_x86_64
-          - arch: arm64
-            runner: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-arm64' || 'ubuntu-24.04-arm' }}
-            image: quay.io/pypa/manylinux_2_28_aarch64
-    runs-on: ${{ matrix.runner }}
-    steps:
+    runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-latest' }}
+    steps: &linux-steps
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -172,8 +168,20 @@ jobs:
           path: |
             duckdb_odbc-linux-${{ matrix.arch }}.zip
 
+  odbc-linux-arm64:
+    name: Linux (${{ matrix.arch }})
+    needs: odbc-linux-amd64
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            image: quay.io/pypa/manylinux_2_28_aarch64
+    runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-arm64' || 'ubuntu-24.04-arm' }}
+    steps: *linux-steps
+
   odbc-windows:
     name: Windows (${{ matrix.arch }})
+    needs: odbc-linux-amd64
     strategy:
       fail-fast: false
       matrix:
@@ -314,6 +322,7 @@ jobs:
 
   odbc-macos:
     name: macOS (${{ matrix.arch }})
+    needs: odbc-linux-amd64
     strategy:
       fail-fast: false
       matrix:
@@ -416,7 +425,7 @@ jobs:
   clients:
     name: Client Tests
     runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-latest' }}
-    needs: odbc-linux
+    needs: odbc-linux-amd64
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # read by the cc crate, which compiles DuckDB, and by no other build
