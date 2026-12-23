@@ -3,6 +3,8 @@
 rustflags = ["-Ctarget-feature=+crt-static"]
 
 # Without these DuckDB marks its C, C++ and ADBC APIs as dllexport, and the driver would export them on Windows.
+# Some of its dllexport uses (ADBC, the ICU extension entry point) ignore DUCKDB_STATIC_BUILD, so -Ddllexport= turns
+# every __declspec(dllexport) into an empty __declspec().
 [env]
-CXXFLAGS_x86_64_pc_windows_msvc = "-DDUCKDB_STATIC_BUILD -DADBC_EXPORT="
-CXXFLAGS_aarch64_pc_windows_msvc = "-DDUCKDB_STATIC_BUILD -DADBC_EXPORT="
+CXXFLAGS_x86_64_pc_windows_msvc = "-DDUCKDB_STATIC_BUILD -Ddllexport="
+CXXFLAGS_aarch64_pc_windows_msvc = "-DDUCKDB_STATIC_BUILD -Ddllexport="
