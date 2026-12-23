@@ -8,13 +8,7 @@ use crate::handle_functions::{
     convert_descriptor, set_diagnostic_record, try_handle, typed_handle_ptr,
 };
 use crate::handles::OdbcHandleType;
-use crate::odbc_utils::{store, write_if_not_null, write_string_utf8, write_string_utf16};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CharType {
-    Narrow,
-    Wide,
-}
+use crate::odbc_utils::{CharType, store, write_if_not_null, write_text};
 
 // Written as the C type SQLGetDescField specifies for the field.
 enum DescValue {
@@ -48,21 +42,12 @@ unsafe fn write_string_desc(
     }
     // SAFETY: the application passes a buffer of buffer_length bytes, or null.
     let (written, len) = unsafe {
-        match char_type {
-            CharType::Narrow => (
-                write_string_utf8(
-                    s.as_bytes(),
-                    character_attribute_ptr.cast(),
-                    buffer_length as usize,
-                ),
-                s.len(),
-            ),
-            CharType::Wide => {
-                let (written, utf16) =
-                    write_string_utf16(s, character_attribute_ptr.cast(), buffer_length as usize);
-                (written, utf16.len())
-            }
-        }
+        write_text(
+            s,
+            char_type,
+            character_attribute_ptr,
+            buffer_length as usize,
+        )
     };
     write_length(len);
     if !character_attribute_ptr.is_null() && written < len {
@@ -97,99 +82,27 @@ unsafe fn get_desc_field_internal(
     let desc = try_handle!(unsafe { convert_descriptor(descriptor_handle) });
 
     if api_info::is_numeric_descriptor_field(field_identifier) && value_ptr.is_null() {
-        let dsn = desc.data_source_name();
-        return set_diagnostic_record(
-            desc,
+        return desc.set_diag(
             SQL_ERROR,
             "SQLGetDescField",
             "Invalid null value pointer for descriptor numeric field",
             SqlState::ST_HY009,
-            &dsn,
         );
     }
 
-    let is_id = desc.is_id();
-    let is_ad = desc.is_ad();
-    let is_ird = desc.is_ird();
-    let is_ipd = desc.is_ipd();
-
-    // descriptor header fields
-    let header = &desc.header;
-    let header_value = match field_identifier {
-        SQL_DESC_ALLOC_TYPE => Some((true, SmallInt(header.sql_desc_alloc_type))),
-        SQL_DESC_ARRAY_SIZE => Some((!is_id, ULen(header.sql_desc_array_size))),
-        SQL_DESC_ARRAY_STATUS_PTR => Some((true, Pointer(header.sql_desc_array_status_ptr.cast()))),
-        SQL_DESC_BIND_OFFSET_PTR => Some((!is_id, Pointer(header.sql_desc_bind_offset_ptr.cast()))),
-        SQL_DESC_BIND_TYPE => Some((!is_id, Integer(header.sql_desc_bind_type))),
-        SQL_DESC_COUNT => Some((true, SmallInt(header.sql_desc_count))),
-        SQL_DESC_ROWS_PROCESSED_PTR => {
-            Some((!is_ad, Pointer(header.sql_desc_rows_processed_ptr.cast())))
-        }
-        _ => None,
-    };
-
-    let (allowed, value) = match header_value {
+    let (allowed, value) = match header_field(desc, field_identifier) {
         Some(header_value) => header_value,
         None => {
             let rec_count = desc.records.len();
             if rec_number <= 0 || rec_number as usize > rec_count {
-                let dsn = desc.data_source_name();
-                return set_diagnostic_record(
-                    desc,
+                return desc.set_diag(
                     SQL_ERROR,
                     "SQLGetDescField",
                     "Invalid descriptor index",
                     SqlState::ST_07009,
-                    &dsn,
                 );
             }
-            let rec = &desc.records[(rec_number - 1) as usize];
-
-            // descriptor record fields
-            match field_identifier {
-                // DuckDB has no auto-incrementing columns
-                SQL_DESC_AUTO_UNIQUE_VALUE => (is_ird, Integer(SQLINTEGER::from(SQL_FALSE))),
-                SQL_DESC_BASE_COLUMN_NAME => (is_ird, Str(rec.sql_desc_base_column_name.clone())),
-                SQL_DESC_BASE_TABLE_NAME => (is_ird, Str(rec.sql_desc_base_table_name.clone())),
-                SQL_DESC_CASE_SENSITIVE => (is_ird, Integer(rec.sql_desc_case_sensitive)),
-                SQL_DESC_CATALOG_NAME => (is_ird, Str(rec.sql_desc_catalog_name.clone())),
-                SQL_DESC_CONCISE_TYPE => (true, SmallInt(rec.sql_desc_concise_type)),
-                SQL_DESC_DATA_PTR => (!is_id, Pointer(rec.sql_desc_data_ptr)),
-                SQL_DESC_DATETIME_INTERVAL_CODE => {
-                    (true, SmallInt(rec.sql_desc_datetime_interval_code))
-                }
-                SQL_DESC_DATETIME_INTERVAL_PRECISION => {
-                    (true, Integer(rec.sql_desc_datetime_interval_precision))
-                }
-                SQL_DESC_DISPLAY_SIZE => (is_ird, Len(rec.sql_desc_display_size as SQLLEN)),
-                SQL_DESC_FIXED_PREC_SCALE => (is_ird, SmallInt(rec.sql_desc_fixed_prec_scale)),
-                SQL_DESC_INDICATOR_PTR => (!is_id, Pointer(rec.sql_desc_indicator_ptr.cast())),
-                SQL_DESC_LABEL => (is_ird, Str(rec.sql_desc_label.clone())),
-                SQL_DESC_LENGTH => (true, ULen(rec.sql_desc_length)),
-                SQL_DESC_LITERAL_PREFIX => (is_ird, Str(rec.sql_desc_literal_prefix.clone())),
-                SQL_DESC_LITERAL_SUFFIX => (is_ird, Str(rec.sql_desc_literal_suffix.clone())),
-                SQL_DESC_LOCAL_TYPE_NAME => (!is_ad, Str(rec.sql_desc_local_type_name.clone())),
-                SQL_DESC_NAME => (!is_ad, Str(rec.sql_desc_name.clone())),
-                SQL_DESC_NULLABLE => (is_ad, SmallInt(rec.sql_desc_nullable)),
-                SQL_DESC_NUM_PREC_RADIX => (true, Integer(rec.sql_desc_num_prec_radix)),
-                SQL_DESC_OCTET_LENGTH => (true, Len(rec.sql_desc_octet_length)),
-                SQL_DESC_OCTET_LENGTH_PTR => {
-                    (!is_id, Pointer(rec.sql_desc_octet_length_ptr.cast()))
-                }
-                SQL_DESC_PARAMETER_TYPE => (is_ipd, SmallInt(rec.sql_desc_parameter_type)),
-                SQL_DESC_PRECISION => (true, SmallInt(rec.sql_desc_precision)),
-                SQL_DESC_ROWVER => (is_ad, SmallInt(rec.sql_desc_rowver)),
-                SQL_DESC_SCALE => (true, SmallInt(rec.sql_desc_scale)),
-                SQL_DESC_SCHEMA_NAME => (is_ird, Str(rec.sql_desc_schema_name.clone())),
-                SQL_DESC_SEARCHABLE => (is_ird, SmallInt(rec.sql_desc_searchable)),
-                SQL_DESC_TABLE_NAME => (is_ird, Str(rec.sql_desc_table_name.clone())),
-                SQL_DESC_TYPE => (true, SmallInt(rec.sql_desc_type)),
-                SQL_DESC_TYPE_NAME => (!is_ad, Str(rec.sql_desc_type_name.clone())),
-                SQL_DESC_UNNAMED => (is_ad, SmallInt(rec.sql_desc_unnamed)),
-                SQL_DESC_UNSIGNED => (is_ad, SmallInt(rec.sql_desc_unsigned)),
-                SQL_DESC_UPDATABLE => (is_ird, SmallInt(rec.sql_desc_updatable)),
-                _ => (false, SmallInt(0)),
-            }
+            record_field(desc, (rec_number - 1) as usize, field_identifier)
         }
     };
     if !allowed {
@@ -219,6 +132,82 @@ unsafe fn get_desc_field_internal(
         }
     }
     SQL_SUCCESS
+}
+
+// The field and whether the descriptor has it; None for a record field.
+fn header_field(desc: &OdbcHandleDesc, field_identifier: SQLSMALLINT) -> Option<(bool, DescValue)> {
+    use DescValue::*;
+
+    let is_id = desc.is_id();
+    let is_ad = desc.is_ad();
+    let header = &desc.header;
+    match field_identifier {
+        SQL_DESC_ALLOC_TYPE => Some((true, SmallInt(header.sql_desc_alloc_type))),
+        SQL_DESC_ARRAY_SIZE => Some((!is_id, ULen(header.sql_desc_array_size))),
+        SQL_DESC_ARRAY_STATUS_PTR => Some((true, Pointer(header.sql_desc_array_status_ptr.cast()))),
+        SQL_DESC_BIND_OFFSET_PTR => Some((!is_id, Pointer(header.sql_desc_bind_offset_ptr.cast()))),
+        SQL_DESC_BIND_TYPE => Some((!is_id, Integer(header.sql_desc_bind_type))),
+        SQL_DESC_COUNT => Some((true, SmallInt(header.sql_desc_count))),
+        SQL_DESC_ROWS_PROCESSED_PTR => {
+            Some((!is_ad, Pointer(header.sql_desc_rows_processed_ptr.cast())))
+        }
+        _ => None,
+    }
+}
+
+// The field and whether the descriptor has it.
+fn record_field(
+    desc: &OdbcHandleDesc,
+    rec_idx: usize,
+    field_identifier: SQLSMALLINT,
+) -> (bool, DescValue) {
+    use DescValue::*;
+
+    let is_id = desc.is_id();
+    let is_ad = desc.is_ad();
+    let is_ird = desc.is_ird();
+    let is_ipd = desc.is_ipd();
+    let rec = &desc.records[rec_idx];
+    match field_identifier {
+        // DuckDB has no auto-incrementing columns
+        SQL_DESC_AUTO_UNIQUE_VALUE => (is_ird, Integer(SQLINTEGER::from(SQL_FALSE))),
+        SQL_DESC_BASE_COLUMN_NAME => (is_ird, Str(rec.sql_desc_base_column_name.clone())),
+        SQL_DESC_BASE_TABLE_NAME => (is_ird, Str(rec.sql_desc_base_table_name.clone())),
+        SQL_DESC_CASE_SENSITIVE => (is_ird, Integer(rec.sql_desc_case_sensitive)),
+        SQL_DESC_CATALOG_NAME => (is_ird, Str(rec.sql_desc_catalog_name.clone())),
+        SQL_DESC_CONCISE_TYPE => (true, SmallInt(rec.sql_desc_concise_type)),
+        SQL_DESC_DATA_PTR => (!is_id, Pointer(rec.sql_desc_data_ptr)),
+        SQL_DESC_DATETIME_INTERVAL_CODE => (true, SmallInt(rec.sql_desc_datetime_interval_code)),
+        SQL_DESC_DATETIME_INTERVAL_PRECISION => {
+            (true, Integer(rec.sql_desc_datetime_interval_precision))
+        }
+        SQL_DESC_DISPLAY_SIZE => (is_ird, Len(rec.sql_desc_display_size as SQLLEN)),
+        SQL_DESC_FIXED_PREC_SCALE => (is_ird, SmallInt(rec.sql_desc_fixed_prec_scale)),
+        SQL_DESC_INDICATOR_PTR => (!is_id, Pointer(rec.sql_desc_indicator_ptr.cast())),
+        SQL_DESC_LABEL => (is_ird, Str(rec.sql_desc_label.clone())),
+        SQL_DESC_LENGTH => (true, ULen(rec.sql_desc_length)),
+        SQL_DESC_LITERAL_PREFIX => (is_ird, Str(rec.sql_desc_literal_prefix.clone())),
+        SQL_DESC_LITERAL_SUFFIX => (is_ird, Str(rec.sql_desc_literal_suffix.clone())),
+        SQL_DESC_LOCAL_TYPE_NAME => (!is_ad, Str(rec.sql_desc_local_type_name.clone())),
+        SQL_DESC_NAME => (!is_ad, Str(rec.sql_desc_name.clone())),
+        SQL_DESC_NULLABLE => (is_ad, SmallInt(rec.sql_desc_nullable)),
+        SQL_DESC_NUM_PREC_RADIX => (true, Integer(rec.sql_desc_num_prec_radix)),
+        SQL_DESC_OCTET_LENGTH => (true, Len(rec.sql_desc_octet_length)),
+        SQL_DESC_OCTET_LENGTH_PTR => (!is_id, Pointer(rec.sql_desc_octet_length_ptr.cast())),
+        SQL_DESC_PARAMETER_TYPE => (is_ipd, SmallInt(rec.sql_desc_parameter_type)),
+        SQL_DESC_PRECISION => (true, SmallInt(rec.sql_desc_precision)),
+        SQL_DESC_ROWVER => (is_ad, SmallInt(rec.sql_desc_rowver)),
+        SQL_DESC_SCALE => (true, SmallInt(rec.sql_desc_scale)),
+        SQL_DESC_SCHEMA_NAME => (is_ird, Str(rec.sql_desc_schema_name.clone())),
+        SQL_DESC_SEARCHABLE => (is_ird, SmallInt(rec.sql_desc_searchable)),
+        SQL_DESC_TABLE_NAME => (is_ird, Str(rec.sql_desc_table_name.clone())),
+        SQL_DESC_TYPE => (true, SmallInt(rec.sql_desc_type)),
+        SQL_DESC_TYPE_NAME => (!is_ad, Str(rec.sql_desc_type_name.clone())),
+        SQL_DESC_UNNAMED => (is_ad, SmallInt(rec.sql_desc_unnamed)),
+        SQL_DESC_UNSIGNED => (is_ad, SmallInt(rec.sql_desc_unsigned)),
+        SQL_DESC_UPDATABLE => (is_ird, SmallInt(rec.sql_desc_updatable)),
+        _ => (false, SmallInt(0)),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -441,30 +430,25 @@ unsafe fn set_desc_rec_internal(
     indicator_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
     if desc.is_ird() {
-        let dsn = desc.data_source_name();
-        return set_diagnostic_record(
-            desc,
+        return desc.set_diag(
             SQL_ERROR,
             "SQLSetDescRec",
             "Cannot modify an implementation row descriptor",
             SqlState::ST_HY016,
-            &dsn,
         );
     }
     if rec_number <= 0 {
-        let dsn = desc.data_source_name();
-        return set_diagnostic_record(
-            desc,
+        return desc.set_diag(
             SQL_ERROR,
             "SQLSetDescRec",
             "Invalid descriptor index",
             SqlState::ST_07009,
-            &dsn,
         );
     }
     if rec_number > desc.header.sql_desc_count {
         desc.add_more_records(rec_number);
     }
+
     let is_datetime_or_interval = type_ == SQL_DATETIME || type_ == SQL_INTERVAL;
     // SQLSetDescField takes integer values in the pointer argument itself
     let integer = |value: SQLLEN| value as SQLPOINTER;
@@ -543,26 +527,20 @@ unsafe fn copy_desc_internal(
 
         if (*target).is_ird() {
             let target = &mut *target;
-            let dsn = target.data_source_name();
-            return set_diagnostic_record(
-                target,
+            return target.set_diag(
                 SQL_ERROR,
                 "SQLCopyDesc",
                 "Cannot modify an implementation row descriptor.",
                 SqlState::ST_HY016,
-                &dsn,
             );
         }
         if (*source).is_ird() && !(*(*source).stmt).is_prepared() {
             let source = &mut *source;
-            let dsn = source.data_source_name();
-            return set_diagnostic_record(
-                source,
+            return source.set_diag(
                 SQL_ERROR,
                 "SQLCopyDesc",
                 "Associated statement is not prepared.",
                 SqlState::ST_HY007,
-                &dsn,
             );
         }
         if source != target {

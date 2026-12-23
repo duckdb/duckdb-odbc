@@ -4,20 +4,10 @@ use duckdb_odbc_tests::*;
 
 #[test]
 fn test_sql_attr_row_bind_type_and_sql_attr_max_length_attributes_in_sqlsetstmtattr() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Set the statement attribute SQL_ATTR_ROW_BIND_TYPE
         let row_len: u64 = 256;
         execute_and_check!(
@@ -120,14 +110,7 @@ fn test_sql_attr_row_bind_type_and_sql_attr_max_length_attributes_in_sqlsetstmta
         );
         assert_eq!(42, max_len_buf);
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -135,32 +118,9 @@ fn test_sql_attr_row_bind_type_and_sql_attr_max_length_attributes_in_sqlsetstmta
 
 #[test]
 fn test_ms_access_attribute_in_sqlsetconnectattr() {
-    let mut env: SQLHANDLE = null_mut();
-    let mut dbc: SQLHANDLE = null_mut();
+    let (env, dbc) = allocate_connection();
 
     unsafe {
-        let ret = SQLAllocHandle(SQL_HANDLE_ENV, null_mut(), &mut env);
-        assert_eq!(ret, SQL_SUCCESS);
-
-        execute_and_check!(
-            "SQLSetEnvAttr (SQL_ATTR_ODBC_VERSION ODBC3)",
-            null_mut(),
-            SQLSetEnvAttr,
-            env,
-            SQL_ATTR_ODBC_VERSION,
-            convert_to_sqlpointer(SQL_OV_ODBC3),
-            0
-        );
-
-        execute_and_check!(
-            "SQLAllocHandle (DBC)",
-            null_mut(),
-            SQLAllocHandle,
-            SQL_HANDLE_DBC,
-            env,
-            &mut dbc
-        );
-
         // Check this vendor-specific attribute can be set before the connection is open
         execute_and_check!(
             "SQLSetConnectAttr (30002)",
@@ -192,20 +152,10 @@ fn test_ms_access_attribute_in_sqlsetconnectattr() {
 
 #[test]
 fn test_sql_attr_access_mode_and_sql_attr_metadata_id_attribute_in_sqlsetconnectattr() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Set the Connect attribute SQL_ATTR_ACCESS_MODE to SQL_MODE_READ_ONLY
         execute_and_check!(
             "SQLSetConnectAttr (SQL_ATTR_ACCESS_MODE)",
@@ -281,14 +231,7 @@ fn test_sql_attr_access_mode_and_sql_attr_metadata_id_attribute_in_sqlsetconnect
         let current_catalog_utf8 = convert_to_string(&current_catalog_utf16);
         assert_eq!(current_catalog_utf8, ":memory:");
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

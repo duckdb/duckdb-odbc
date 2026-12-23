@@ -90,7 +90,6 @@ pub unsafe extern "system" fn SQLConnectW(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 unsafe fn driver_connect_internal(
     connection_handle: SQLHDBC,
     in_connection_string: *const SQLCHAR,
@@ -112,6 +111,7 @@ unsafe fn driver_connect_internal(
                 "",
             );
         }
+
         let in_conn_str = try_handle!(connect_argument(
             dbc,
             "SQLDriverConnect",
@@ -124,6 +124,7 @@ unsafe fn driver_connect_internal(
         if !connect.set_success_with_info(ret) {
             return ret;
         }
+
         let ret = connect.set_connection();
         if !connect.set_success_with_info(ret) {
             return ret;

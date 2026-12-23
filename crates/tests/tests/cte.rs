@@ -12,26 +12,15 @@ fn run_data_check_on_table(hstmt: SQLHSTMT, num_rows: i32) {
 
 // Test Simple With Query
 fn simple_with_test(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!(
-            "SQLExectDirect(WITH)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "with recursive cte as (select g, 'foo' || g as foocol from generate_series(1,10) as g(g)) select * \
-                 from cte;"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
-        );
-    }
+    exec_sql(
+        hstmt,
+        "with recursive cte as (select g, 'foo' || g as foocol from generate_series(1,10) as g(g)) select * \
+             from cte;",
+    );
 
     run_data_check_on_table(hstmt, 10);
 
-    unsafe {
-        execute_and_check!("SQLFreeStmt(CLOSE)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-    }
+    close_cursor(hstmt);
 }
 
 // Test With Query with Prepare and Execute
@@ -39,17 +28,10 @@ fn prepared_with_test(hstmt: SQLHSTMT) {
     let mut param: SQLINTEGER = 3;
     let mut param_len: SQLLEN = size_of_val(&param) as SQLLEN;
     unsafe {
-        execute_and_check!(
-            "SQLPrepare(WITH)",
+        prepare(
             hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar(
-                "with cte as (select g, 'foo' || g as foocol from generate_series(1,10) as g(g)) select * from cte \
-                 WHERE g < ?"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "with cte as (select g, 'foo' || g as foocol from generate_series(1,10) as g(g)) select * from cte \
+                 WHERE g < ?",
         );
 
         execute_and_check!(
@@ -73,42 +55,20 @@ fn prepared_with_test(hstmt: SQLHSTMT) {
 
     run_data_check_on_table(hstmt, 2);
 
-    unsafe {
-        execute_and_check!("SQLFreeStmt(CLOSE)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-    }
+    close_cursor(hstmt);
 }
 
 /// Runs two WITH queries and checks the results
 #[test]
 fn test_cte() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
+    let hstmt = alloc_statement(dbc);
 
     simple_with_test(hstmt);
     prepared_with_test(hstmt);
 
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }

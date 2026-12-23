@@ -206,7 +206,7 @@ pub(crate) fn find_data_type(data_type: SQLSMALLINT) -> Vec<OdbcTypeInfo> {
 }
 
 /// The VALUES rows of the SQLGetTypeInfo query for `vec_types`.
-pub(crate) fn write_info_types_to_query_string(vec_types: &[OdbcTypeInfo], query: &mut String) {
+pub(crate) fn type_info_rows(vec_types: &[OdbcTypeInfo]) -> String {
     let rows: Vec<String> = vec_types
         .iter()
         .map(|info| {
@@ -237,7 +237,7 @@ pub(crate) fn write_info_types_to_query_string(vec_types: &[OdbcTypeInfo], query
             )
         })
         .collect();
-    *query += &rows.join(",");
+    rows.join(",")
 }
 
 /// The number of `SQLUSMALLINT`s of the `SQL_API_ALL_FUNCTIONS` array of SQLGetFunctions.
@@ -263,6 +263,7 @@ pub(crate) unsafe fn get_functions(
         }
         return SQL_SUCCESS;
     }
+
     let supported = BASE_SUPPORTED_FUNCTIONS.contains(&function_id);
     // SAFETY: the caller guarantees one writable value.
     unsafe { *supported_ptr = if supported { SQL_TRUE } else { SQL_FALSE } as SQLUSMALLINT };
@@ -285,30 +286,6 @@ pub(crate) unsafe fn get_functions30(supported_ptr: *mut SQLUSMALLINT) -> SQLRET
         flags[usize::from(function >> 4)] |= 1 << (function & 0xF);
     }
     SQL_SUCCESS
-}
-
-pub(crate) fn find_related_sql_type(type_id: LogicalTypeID) -> SQLSMALLINT {
-    use LogicalTypeID::*;
-    match type_id {
-        Boolean => SQL_CHAR,
-        TinyInt | UTinyInt => SQL_TINYINT,
-        SmallInt | USmallInt => SQL_SMALLINT,
-        Integer | UInteger => SQL_INTEGER,
-        BigInt | UBigInt => SQL_BIGINT,
-        HugeInt | UHugeInt => SQL_NUMERIC,
-        Float => SQL_FLOAT,
-        Double => SQL_DOUBLE,
-        Date => SQL_TYPE_DATE,
-        Timestamp | TimestampMs | TimestampSec | TimestampNs | TimestampTz => SQL_TYPE_TIMESTAMP,
-        Time => SQL_TYPE_TIME,
-        Varchar => SQL_VARCHAR,
-        Blob | Geometry => SQL_VARBINARY,
-        Interval => SQL_INTERVAL,
-        Decimal => SQL_DECIMAL,
-        List => SQL_VARCHAR,
-        Bit => SQL_BIT,
-        _ => SQL_UNKNOWN_TYPE,
-    }
 }
 
 /// The size of a value of the C type `sql_type` in a bound array, -1 for a variable-length type such as a string.
@@ -508,97 +485,125 @@ pub(crate) fn is_numeric_info_type(info_type: SQLUSMALLINT) -> bool {
     )
 }
 
-/// The digits of the fraction of seconds of a temporal type.
-pub(crate) fn get_temporal_precision(type_id: LogicalTypeID) -> u8 {
-    match type_id {
-        LogicalTypeID::Time | LogicalTypeID::Timestamp | LogicalTypeID::TimestampTz => 6,
-        LogicalTypeID::TimestampMs => 3,
-        LogicalTypeID::TimestampSec => 0,
-        LogicalTypeID::TimestampNs => 9,
-        _ => 0,
+impl OdbcType {
+    /// The SQL type the driver reports for the type.
+    pub(crate) fn sql_type(&self) -> SQLSMALLINT {
+        use LogicalTypeID::*;
+        match self.id {
+            Boolean => SQL_CHAR,
+            TinyInt | UTinyInt => SQL_TINYINT,
+            SmallInt | USmallInt => SQL_SMALLINT,
+            Integer | UInteger => SQL_INTEGER,
+            BigInt | UBigInt => SQL_BIGINT,
+            HugeInt | UHugeInt => SQL_NUMERIC,
+            Float => SQL_FLOAT,
+            Double => SQL_DOUBLE,
+            Date => SQL_TYPE_DATE,
+            Timestamp | TimestampMs | TimestampSec | TimestampNs | TimestampTz => {
+                SQL_TYPE_TIMESTAMP
+            }
+            Time => SQL_TYPE_TIME,
+            Varchar => SQL_VARCHAR,
+            Blob | Geometry => SQL_VARBINARY,
+            Interval => SQL_INTERVAL,
+            Decimal => SQL_DECIMAL,
+            List => SQL_VARCHAR,
+            Bit => SQL_BIT,
+            _ => SQL_UNKNOWN_TYPE,
+        }
     }
-}
 
-fn temporal_size(type_id: LogicalTypeID, base: SQLINTEGER) -> SQLINTEGER {
-    let precision = SQLINTEGER::from(get_temporal_precision(type_id));
-    if precision > 0 {
-        base + 1 + precision
-    } else {
-        base
+    /// The digits of the fraction of seconds of a temporal type.
+    pub(crate) fn temporal_precision(&self) -> u8 {
+        match self.id {
+            LogicalTypeID::Time | LogicalTypeID::Timestamp | LogicalTypeID::TimestampTz => 6,
+            LogicalTypeID::TimestampMs => 3,
+            LogicalTypeID::TimestampSec => 0,
+            LogicalTypeID::TimestampNs => 9,
+            _ => 0,
+        }
     }
-}
 
-/// See "Column Size" in the ODBC docs.
-pub(crate) fn get_column_size(logical_type: &OdbcType) -> SQLINTEGER {
-    match find_related_sql_type(logical_type.id) {
-        SQL_DECIMAL | SQL_NUMERIC => match logical_type.id {
-            LogicalTypeID::HugeInt | LogicalTypeID::UHugeInt => 38,
-            // the width of a DECIMAL wider than 38 digits is a u32
-            _ => logical_type.decimal_width.min(SQLINTEGER::MAX as u32) as SQLINTEGER,
-        },
-        SQL_BIT => 1,
-        SQL_TINYINT => 3,
-        SQL_SMALLINT => 5,
-        SQL_INTEGER => 10,
-        SQL_BIGINT => {
-            if logical_type.is_unsigned() {
-                20
-            } else {
-                19
+    /// See "Column Size" in the ODBC docs.
+    pub(crate) fn column_size(&self) -> SQLINTEGER {
+        match self.sql_type() {
+            SQL_DECIMAL | SQL_NUMERIC => match self.id {
+                LogicalTypeID::HugeInt | LogicalTypeID::UHugeInt => 38,
+                // the width of a DECIMAL wider than 38 digits is a u32
+                _ => self.decimal_width.min(SQLINTEGER::MAX as u32) as SQLINTEGER,
+            },
+            SQL_BIT => 1,
+            SQL_TINYINT => 3,
+            SQL_SMALLINT => 5,
+            SQL_INTEGER => 10,
+            SQL_BIGINT => {
+                if self.is_unsigned() {
+                    20
+                } else {
+                    19
+                }
             }
+            SQL_REAL => 7,
+            SQL_FLOAT | SQL_DOUBLE => 15,
+            SQL_TYPE_DATE => 10,
+            SQL_TYPE_TIME => self.temporal_size(8),
+            SQL_TYPE_TIMESTAMP => self.temporal_size(19),
+            SQL_VARCHAR => MAX_VARCHAR_COLUMN_SIZE,
+            SQL_VARBINARY => MAX_VARBINARY_COLUMN_SIZE,
+            _ => 0,
         }
-        SQL_REAL => 7,
-        SQL_FLOAT | SQL_DOUBLE => 15,
-        SQL_TYPE_DATE => 10,
-        SQL_TYPE_TIME => temporal_size(logical_type.id, 8),
-        SQL_TYPE_TIMESTAMP => temporal_size(logical_type.id, 19),
-        SQL_VARCHAR => MAX_VARCHAR_COLUMN_SIZE,
-        SQL_VARBINARY => MAX_VARBINARY_COLUMN_SIZE,
-        _ => 0,
     }
-}
 
-/// See "Display Size" in the ODBC docs.
-pub(crate) fn get_display_size(logical_type: &OdbcType) -> SQLINTEGER {
-    let unsigned = logical_type.is_unsigned();
-    match find_related_sql_type(logical_type.id) {
-        SQL_DECIMAL | SQL_NUMERIC => match logical_type.id {
-            LogicalTypeID::HugeInt | LogicalTypeID::UHugeInt => 40,
-            // the digits, a sign and a decimal point
-            _ => (u64::from(logical_type.decimal_width) + 2).min(SQLINTEGER::MAX as u64)
-                as SQLINTEGER,
-        },
-        SQL_BIT => 1,
-        SQL_TINYINT => {
-            if unsigned {
-                3
-            } else {
-                4
+    /// See "Display Size" in the ODBC docs.
+    pub(crate) fn display_size(&self) -> SQLINTEGER {
+        let unsigned = self.is_unsigned();
+        match self.sql_type() {
+            SQL_DECIMAL | SQL_NUMERIC => match self.id {
+                LogicalTypeID::HugeInt | LogicalTypeID::UHugeInt => 40,
+                // the digits, a sign and a decimal point
+                _ => (u64::from(self.decimal_width) + 2).min(SQLINTEGER::MAX as u64) as SQLINTEGER,
+            },
+            SQL_BIT => 1,
+            SQL_TINYINT => {
+                if unsigned {
+                    3
+                } else {
+                    4
+                }
             }
-        }
-        SQL_SMALLINT => {
-            if unsigned {
-                5
-            } else {
-                6
+            SQL_SMALLINT => {
+                if unsigned {
+                    5
+                } else {
+                    6
+                }
             }
-        }
-        SQL_INTEGER => {
-            if unsigned {
-                10
-            } else {
-                11
+            SQL_INTEGER => {
+                if unsigned {
+                    10
+                } else {
+                    11
+                }
             }
+            SQL_BIGINT => 20,
+            SQL_REAL => 14,
+            SQL_FLOAT | SQL_DOUBLE => 24,
+            SQL_TYPE_DATE => 10,
+            SQL_TYPE_TIME => self.temporal_size(8),
+            SQL_TYPE_TIMESTAMP => self.temporal_size(19),
+            SQL_VARCHAR => MAX_VARCHAR_COLUMN_SIZE,
+            SQL_VARBINARY => MAX_VARBINARY_COLUMN_SIZE,
+            _ => 0,
         }
-        SQL_BIGINT => 20,
-        SQL_REAL => 14,
-        SQL_FLOAT | SQL_DOUBLE => 24,
-        SQL_TYPE_DATE => 10,
-        SQL_TYPE_TIME => temporal_size(logical_type.id, 8),
-        SQL_TYPE_TIMESTAMP => temporal_size(logical_type.id, 19),
-        SQL_VARCHAR => MAX_VARCHAR_COLUMN_SIZE,
-        SQL_VARBINARY => MAX_VARBINARY_COLUMN_SIZE,
-        _ => 0,
+    }
+
+    fn temporal_size(&self, base: SQLINTEGER) -> SQLINTEGER {
+        let precision = SQLINTEGER::from(self.temporal_precision());
+        if precision > 0 {
+            base + 1 + precision
+        } else {
+            base
+        }
     }
 }
 

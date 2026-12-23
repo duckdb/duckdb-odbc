@@ -13,16 +13,27 @@ use duckdb_neo::{
     connection::{Connection, SettingScope},
     environment::{Environment, StorageLocation},
     instance::{Instance, InstanceBuilder},
+    logical_type::LogicalTypeID,
 };
 use odbc_defs::*;
 
 use crate::common::{
-    IN_MEMORY_PATH, OdbcError, OdbcResult, string_util, utf8_text, value_to_string,
+    IN_MEMORY_PATH, OdbcError, OdbcResult, cast_to, string_util, utf8_text, value_to_string,
 };
 use crate::diagnostic::SqlState;
 use crate::handle_functions::set_diagnostic_record;
 use crate::handles::OdbcHandleDbc;
 use crate::widechar;
+
+// The options of the driver itself, which are not DuckDB settings.
+const ODBC_OPTIONS: [&str; 6] = [
+    "database",
+    "dsn",
+    session_init::SQL_FILE_OPTION,
+    session_init::SQL_FILE_SHA256_OPTION,
+    ANSI_CODEPAGE_OPTION,
+    STREAM_RESULTS_OPTION,
+];
 
 const ROW_DEL: char = ';';
 const KEY_VAL_DEL: char = '=';
@@ -47,6 +58,7 @@ pub(crate) fn environment() -> OdbcResult<&'static Environment> {
     if let Some(environment) = ENVIRONMENT.get() {
         return Ok(environment);
     }
+
     let environment = Environment::new()?;
     Ok(ENVIRONMENT.get_or_init(|| environment))
 }
@@ -63,24 +75,20 @@ fn get_duckdb_options() -> OdbcResult<&'static BTreeMap<String, OptionInfo>> {
     if let Some(options) = OPTIONS.get() {
         return Ok(options);
     }
+
     let mut options = BTreeMap::new();
     // an instance with nothing attached, just to describe the options
     let instance = Instance::new(environment()?)?;
     let config = instance.config()?;
+
     for option in config.options() {
         let option = option?;
         let name = option.canonical_name()?;
         let global = option.supports_scope(SettingScope::Global)?;
         let aliases = option.aliases()?;
-        options
-            .entry(string_util::lower(&name))
-            .or_insert(OptionInfo {
-                name: name.clone(),
-                global,
-            });
-        for alias in aliases {
+        for key in std::iter::once(&name).chain(&aliases) {
             options
-                .entry(string_util::lower(&alias))
+                .entry(key.to_ascii_lowercase())
                 .or_insert(OptionInfo {
                     name: name.clone(),
                     global,
@@ -109,11 +117,13 @@ fn has_settings(instance: &Instance, options: &[(String, String)]) -> bool {
     if options.is_empty() {
         return true;
     }
+
     let check = || -> OdbcResult<bool> {
         // an instance with nothing attached, to see the settings the options give
         let requested = Instance::new(environment()?)?;
         let requested_config = requested.config()?;
         let config = instance.config()?;
+
         for (name, value) in options {
             requested_config.set_text(name, value, SettingScope::Global)?;
             let (Some((wanted, _)), Some((current, _))) = (
@@ -128,7 +138,12 @@ fn has_settings(instance: &Instance, options: &[(String, String)]) -> bool {
                 }
                 continue;
             }
-            if value_to_string(&requested, &wanted)? != value_to_string(instance, &current)? {
+
+            let wanted =
+                value_to_string(&wanted, |v| cast_to(&requested, v, LogicalTypeID::Varchar))?;
+            let current =
+                value_to_string(&current, |v| cast_to(instance, v, LogicalTypeID::Varchar))?;
+            if wanted != current {
                 return Ok(false);
             }
         }
@@ -170,15 +185,7 @@ impl<'a> Connect<'a> {
             .keys()
             .map(|name| (name.clone(), false))
             .collect();
-        // the ODBC-local options
-        for name in [
-            "database",
-            "dsn",
-            session_init::SQL_FILE_OPTION,
-            session_init::SQL_FILE_SHA256_OPTION,
-            ANSI_CODEPAGE_OPTION,
-            STREAM_RESULTS_OPTION,
-        ] {
+        for name in ODBC_OPTIONS {
             seen_config_options.insert(name.to_owned(), false);
         }
         Ok(Connect {
@@ -215,6 +222,7 @@ impl<'a> Connect<'a> {
         if self.seen_config_options.contains_key(input) {
             return Some(input.to_owned());
         }
+
         let candidates: Vec<String> = self.duckdb_options.keys().cloned().collect();
         let msg = string_util::candidates_error_message(&candidates, input, "Did you mean: ");
         self.set_diag(
@@ -230,11 +238,12 @@ impl<'a> Connect<'a> {
             // an equal '=' char must be present (syntax error)
             return self.set_diag(SQL_ERROR, "Invalid connection string", SqlState::ST_HY000);
         };
-        let key_candidate = string_util::trim_string(&string_util::lower(&row[..val_pos]));
+        let key_candidate = string_util::trim_string(&row[..val_pos].to_ascii_lowercase());
         // keys that can be ignored
         if IGNORE_KEYS.contains(&key_candidate.as_str()) {
             return SQL_SUCCESS;
         }
+
         let Some(key) = self.find_matching_key(&key_candidate) else {
             return SQL_SUCCESS_WITH_INFO;
         };
@@ -249,6 +258,7 @@ impl<'a> Connect<'a> {
                 SqlState::ST_01S09,
             );
         }
+
         let val = string_util::trim_string(&row[val_pos + 1..]);
         self.config_map.insert(key.clone(), val);
         self.seen_config_options.insert(key, true);
@@ -259,6 +269,7 @@ impl<'a> Connect<'a> {
         if self.input_str.is_empty() {
             return SQL_SUCCESS;
         }
+
         let input_str = std::mem::take(&mut self.input_str);
         let mut rest = input_str.as_str();
         while let Some(row_pos) = rest.find(ROW_DEL) {
@@ -302,8 +313,8 @@ impl<'a> Connect<'a> {
             .filter(|(_, seen)| !**seen)
             .map(|(key, _)| key.clone())
             .collect();
+        const MAX_VAL_LEN: usize = 256;
         for key in unset {
-            const MAX_VAL_LEN: usize = 256;
             let mut char_val = [0 as c_char; MAX_VAL_LEN];
             let Ok(converted_key) = CString::new(key.as_str()) else {
                 continue;
@@ -361,7 +372,7 @@ impl<'a> Connect<'a> {
     // Sets the encoding of the SQL_C_CHAR data from the 'ansi_codepage' option.
     fn set_ansi_codepage(&mut self) -> Result<(), SQLRETURN> {
         let option = self.get_option_from_config_map(ANSI_CODEPAGE_OPTION, "");
-        let value = string_util::lower(&string_util::trim_string(&option));
+        let value = string_util::trim_string(&option).to_ascii_lowercase();
         let codepage = match value.as_str() {
             "" | "auto" => {
                 self.dbc.set_ansi_codepage(None);
@@ -400,7 +411,7 @@ impl<'a> Connect<'a> {
     // Enables or disables the streaming of the query results from the 'odbc_stream_results' option.
     fn set_stream_results(&mut self) -> Result<(), SQLRETURN> {
         let option = self.get_option_from_config_map(STREAM_RESULTS_OPTION, "");
-        let value = string_util::lower(&string_util::trim_string(&option));
+        let value = string_util::trim_string(&option).to_ascii_lowercase();
         let stream_results = match value.as_str() {
             "" | "true" | "1" | "t" | "on" | "yes" | "y" => true,
             "false" | "0" | "f" | "off" | "no" | "n" => false,
@@ -455,116 +466,24 @@ impl<'a> Connect<'a> {
         let session_init_sql_file_sha256 =
             self.get_option_from_config_map(session_init::SQL_FILE_SHA256_OPTION, "");
 
-        // the ODBC-local options, and 'enable_external_access', which is handled separately
-        for name in [
-            "database",
-            "dsn",
-            session_init::SQL_FILE_OPTION,
-            session_init::SQL_FILE_SHA256_OPTION,
-            ANSI_CODEPAGE_OPTION,
-            STREAM_RESULTS_OPTION,
-            "enable_external_access",
-        ] {
+        // 'enable_external_access' is handled separately
+        for name in ODBC_OPTIONS.into_iter().chain(["enable_external_access"]) {
             self.config_map.remove(name);
         }
 
-        let mut session_init_content = session_init::SessionInitSqlFile::default();
-        let mut db_created = false;
-        // the error of the db init SQL, which fails the connection like an error of the SQL itself
-        let mut db_init_error = String::new();
-        // options to set on the connection, as they cannot be set database-wide
-        let mut session_options: Vec<(String, String)> = Vec::new();
-
-        let opened = (|| -> OdbcResult<Instance> {
-            session_init_content =
-                session_init::read_sql_file(&session_init_sql_file, &session_init_sql_file_sha256)?;
-
-            // sort the options by when they can be set: at startup, once the database runs, or on the connection
-            let duckdb_options = self.duckdb_options;
-            let mut startup_options = vec![("duckdb_api".to_owned(), "odbc".to_owned())];
-            let mut runtime_options: Vec<(String, String)> = Vec::new();
-            for (key, value) in &self.config_map {
-                let entry = duckdb_options.get(&string_util::lower(key));
-                let name = entry.map_or_else(|| key.clone(), |entry| entry.name.clone());
-                if entry.is_some_and(|entry| !entry.global) {
-                    session_options.push((name, value.clone()));
-                } else if RUNTIME_OPTIONS.contains(&name.as_str()) {
-                    runtime_options.push((name, value.clone()));
-                } else {
-                    startup_options.push((name, value.clone()));
-                }
-            }
-            let mut disable_external_access = false;
-            if !enable_external_access.is_empty() {
-                let value = string_util::lower(&string_util::trim_string(&enable_external_access));
-                if matches!(value.as_str(), "false" | "0" | "f" | "off" | "no" | "n") {
-                    // set last: it forbids changing 'allowed_paths' and 'allowed_directories'
-                    disable_external_access = true;
-                } else {
-                    startup_options.push((
-                        "enable_external_access".to_owned(),
-                        enable_external_access.clone(),
-                    ));
-                }
-            }
-
-            // the options set once the database runs, which a shared database must run with too
-            let mut instance_settings = runtime_options.clone();
-            if disable_external_access {
-                instance_settings.push((
-                    "enable_external_access".to_owned(),
-                    enable_external_access.clone(),
-                ));
-            }
-
-            // runs before another connection can share the database: connections to the same file wait for it
-            let db_init_sql = session_init_content.db_init_sql.clone();
-            let mut init_database = |instance: &Instance| -> OdbcResult<()> {
-                db_created = true;
-                let instance_config = instance.config()?;
-                for (name, value) in &runtime_options {
-                    instance_config.set_text(name, value, SettingScope::Global)?;
-                }
-                if disable_external_access {
-                    instance_config.set_text(
-                        "enable_external_access",
-                        &enable_external_access,
-                        SettingScope::Global,
-                    )?;
-                }
-                if !db_init_sql.is_empty()
-                    && let Err(error) = session_init::run_db_init(instance, &db_init_sql)
-                {
-                    db_init_error = error.message().to_owned();
-                    return Err(error);
-                }
-                Ok(())
-            };
-            let init = |instance: &Instance| {
-                init_database(instance).map_err(OdbcError::into_callback_error)
-            };
-
-            // a file is shared by the connections to it; every in-memory database is its own
-            let location = if database == IN_MEMORY_PATH {
-                StorageLocation::InMemory
-            } else {
-                StorageLocation::OnDisk(database.clone())
-            };
-            let instance = InstanceBuilder::new()
-                .options(startup_options)
-                .open_shared_init(environment()?, location, init)?;
-            if !db_created && !has_settings(&instance, &instance_settings) {
-                return Err(OdbcError::Driver(
-                    "Can't open a connection to same database file with a different configuration than existing \
-                     connections"
-                        .to_owned(),
-                ));
-            }
-            Ok(instance)
-        })();
-        let db = match opened {
-            Ok(db) => db,
+        let session_init_content = match session_init::read_sql_file(
+            &session_init_sql_file,
+            &session_init_sql_file_sha256,
+        ) {
+            Ok(content) => content,
             Err(error) => {
+                return self.set_diag(SQL_ERROR, error.message(), SqlState::ST_IM003);
+            }
+        };
+        let options = self.sort_options(enable_external_access);
+        let db = match open_instance(&database, &options, &session_init_content.db_init_sql) {
+            Ok(db) => db,
+            Err((error, db_init_error)) => {
                 if !db_init_error.is_empty() {
                     let msg = format!(
                         "Connection init error:\n{db_init_error}\n{}",
@@ -576,18 +495,7 @@ impl<'a> Connect<'a> {
             }
         };
 
-        let connected = (|| -> OdbcResult<Connection> {
-            let conn = db.connect()?;
-            for (name, value) in &session_options {
-                conn.config()?
-                    .set_text(name, value, SettingScope::Session)?;
-            }
-            if !self.dbc.autocommit() {
-                // manual-commit mode: there is always an open transaction
-                conn.execute("BEGIN TRANSACTION", Parameters::None)?;
-            }
-            Ok(conn)
-        })();
+        let connected = connect_session(&db, &options.session, self.dbc.autocommit());
         if let Err(error) = connected.and_then(|conn| self.dbc.set_connection(conn, db)) {
             return self.set_diag(SQL_ERROR, error.message(), SqlState::ST_IM003);
         }
@@ -601,4 +509,137 @@ impl<'a> Connect<'a> {
         }
         ret
     }
+
+    // Sorts the options by when they can be set: at startup, once the database runs, or on the connection.
+    fn sort_options(&self, enable_external_access: String) -> SortedOptions {
+        let mut startup = vec![("duckdb_api".to_owned(), "odbc".to_owned())];
+        let mut runtime: Vec<(String, String)> = Vec::new();
+        let mut session: Vec<(String, String)> = Vec::new();
+        for (key, value) in &self.config_map {
+            let entry = self.duckdb_options.get(&key.to_ascii_lowercase());
+            let name = entry.map_or_else(|| key.clone(), |entry| entry.name.clone());
+            if entry.is_some_and(|entry| !entry.global) {
+                session.push((name, value.clone()));
+            } else if RUNTIME_OPTIONS.contains(&name.as_str()) {
+                runtime.push((name, value.clone()));
+            } else {
+                startup.push((name, value.clone()));
+            }
+        }
+
+        let mut disable_external_access = None;
+        if !enable_external_access.is_empty() {
+            let value = string_util::trim_string(&enable_external_access).to_ascii_lowercase();
+            if matches!(value.as_str(), "false" | "0" | "f" | "off" | "no" | "n") {
+                disable_external_access = Some(enable_external_access);
+            } else {
+                startup.push(("enable_external_access".to_owned(), enable_external_access));
+            }
+        }
+        SortedOptions {
+            startup,
+            runtime,
+            session,
+            disable_external_access,
+        }
+    }
+}
+
+struct SortedOptions {
+    startup: Vec<(String, String)>,
+    runtime: Vec<(String, String)>,
+    // set on the connection, as they cannot be set database-wide
+    session: Vec<(String, String)>,
+    // set last: it forbids changing 'allowed_paths' and 'allowed_directories'
+    disable_external_access: Option<String>,
+}
+
+impl SortedOptions {
+    // The options set once the database runs, which a shared database must run with too.
+    fn instance_settings(&self) -> Vec<(String, String)> {
+        let mut instance_settings = self.runtime.clone();
+        if let Some(value) = &self.disable_external_access {
+            instance_settings.push(("enable_external_access".to_owned(), value.clone()));
+        }
+        instance_settings
+    }
+
+    fn set_instance_settings(&self, instance: &Instance) -> OdbcResult<()> {
+        let instance_config = instance.config()?;
+
+        for (name, value) in &self.runtime {
+            instance_config.set_text(name, value, SettingScope::Global)?;
+        }
+        if let Some(value) = &self.disable_external_access {
+            instance_config.set_text("enable_external_access", value, SettingScope::Global)?;
+        }
+        Ok(())
+    }
+}
+
+// Opens the database or shares the open one; the error comes with the error of the db init SQL, if that failed.
+fn open_instance(
+    database: &str,
+    options: &SortedOptions,
+    db_init_sql: &str,
+) -> Result<Instance, (OdbcError, String)> {
+    let mut db_created = false;
+    let mut db_init_error = String::new();
+    // runs before another connection can share the database: connections to the same file wait for it
+    let mut init_database = |instance: &Instance| -> OdbcResult<()> {
+        db_created = true;
+        options.set_instance_settings(instance)?;
+        if !db_init_sql.is_empty()
+            && let Err(error) = session_init::run_db_init(instance, db_init_sql)
+        {
+            db_init_error = error.message().to_owned();
+            return Err(error);
+        }
+        Ok(())
+    };
+    let init =
+        |instance: &Instance| init_database(instance).map_err(OdbcError::into_callback_error);
+
+    // a file is shared by the connections to it; every in-memory database is its own
+    let location = if database == IN_MEMORY_PATH {
+        StorageLocation::InMemory
+    } else {
+        StorageLocation::OnDisk(database.to_owned())
+    };
+    let opened = environment().and_then(|environment| {
+        Ok(InstanceBuilder::new()
+            .options(options.startup.clone())
+            .open_shared_init(environment, location, init)?)
+    });
+    let instance = match opened {
+        Ok(instance) => instance,
+        Err(error) => return Err((error, db_init_error)),
+    };
+    if !db_created && !has_settings(&instance, &options.instance_settings()) {
+        let error = OdbcError::Driver(
+            "Can't open a connection to same database file with a different configuration than existing \
+             connections"
+                .to_owned(),
+        );
+        return Err((error, db_init_error));
+    }
+    Ok(instance)
+}
+
+fn connect_session(
+    db: &Instance,
+    session_options: &[(String, String)],
+    autocommit: bool,
+) -> OdbcResult<Connection> {
+    let conn = db.connect()?;
+
+    for (name, value) in session_options {
+        conn.config()?
+            .set_text(name, value, SettingScope::Session)?;
+    }
+    if !autocommit {
+        // manual-commit mode: there is always an open transaction
+        conn.execute("BEGIN TRANSACTION", Parameters::None)?;
+    }
+    Ok(conn)
 }

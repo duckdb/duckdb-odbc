@@ -31,22 +31,27 @@ fn check_empty(hstmt: SQLHSTMT, expected_col_count: SQLSMALLINT) {
 // * SQLStatistics and SQLStatisticsW
 #[test]
 fn test_empty_stubs_should_return_empty_result() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+    let hstmt = alloc_statement(dbc);
+    primary_keys(hstmt);
+    foreign_keys(hstmt);
+    procedure_columns(hstmt);
+    procedures(hstmt);
+    column_privileges(hstmt);
+    table_privileges(hstmt);
+    special_columns(hstmt);
+    statistics(hstmt);
 
+    close_and_free_statement(hstmt);
+
+    // Disconnect from the database
+    disconnect_from_database(env, dbc);
+}
+
+fn primary_keys(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLPrimaryKeys
         execute_and_check!(
             "SQLPrimaryKeys",
@@ -76,7 +81,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 6);
+    }
+}
 
+fn foreign_keys(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLForeignKeys
         execute_and_check!(
             "SQLForeignKeys",
@@ -118,7 +127,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 14);
+    }
+}
 
+fn procedure_columns(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLProcedureColumns
         execute_and_check!(
             "SQLProcedureColumns",
@@ -152,7 +165,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 19);
+    }
+}
 
+fn procedures(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLProcedures
         execute_and_check!(
             "SQLProcedures",
@@ -182,7 +199,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 8);
+    }
+}
 
+fn column_privileges(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLColumnPrivileges
         execute_and_check!(
             "SQLColumnPrivileges",
@@ -216,7 +237,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 8);
+    }
+}
 
+fn table_privileges(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLTablePrivileges
         execute_and_check!(
             "SQLTablePrivileges",
@@ -246,7 +271,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NTS as SQLSMALLINT
         );
         check_empty(hstmt, 7);
+    }
+}
 
+fn special_columns(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLSpecialColumns
         execute_and_check!(
             "SQLSpecialColumns",
@@ -282,7 +311,11 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_NO_NULLS as SQLUSMALLINT
         );
         check_empty(hstmt, 8);
+    }
+}
 
+fn statistics(hstmt: SQLHSTMT) {
+    unsafe {
         // SQLStatistics
         execute_and_check!(
             "SQLStatistics",
@@ -316,20 +349,7 @@ fn test_empty_stubs_should_return_empty_result() {
             SQL_ENSURE
         );
         check_empty(hstmt, 13);
-
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
     }
-
-    // Disconnect from the database
-    disconnect_from_database(env, dbc);
 }
 
 #[track_caller]
@@ -340,9 +360,7 @@ fn check_for_error_and_diagnostic_record(
 ) {
     assert_eq!(ret, SQL_ERROR);
 
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, handle, handle_type);
+    let (state, message) = access_diagnostic(handle, handle_type);
     assert_eq!(state, "HYC00");
     assert!(message.contains("not implemented"), "{message}");
 }
@@ -354,8 +372,6 @@ fn check_for_error_and_diagnostic_record(
 // * SQLSetPos
 #[test]
 fn test_empty_stubs_should_return_error() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
@@ -431,15 +447,7 @@ fn test_empty_stubs_should_return_error() {
             check_for_error_and_diagnostic_record(ret, dbc, SQL_HANDLE_DBC);
         }
 
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+        let hstmt = alloc_statement(dbc);
 
         {
             // SQLBulkOperations
@@ -453,15 +461,7 @@ fn test_empty_stubs_should_return_error() {
             check_for_error_and_diagnostic_record(ret, hstmt, SQL_HANDLE_STMT);
         }
 
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

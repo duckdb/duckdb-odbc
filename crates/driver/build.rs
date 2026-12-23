@@ -9,6 +9,7 @@ fn main() {
     if target_os == "linux" {
         println!("cargo:rustc-cdylib-link-arg=-Wl,-Bsymbolic");
     }
+
     let bundled = env::var_os("CARGO_FEATURE_BUNDLED").is_some();
     if unix
         && !bundled

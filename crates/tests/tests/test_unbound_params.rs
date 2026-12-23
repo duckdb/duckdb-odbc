@@ -72,22 +72,11 @@ fn get_string(hstmt: SQLHSTMT, col: SQLUSMALLINT) -> String {
 
 #[test]
 fn test_bound_all_parameters_false_case_with_sqlexecdirect() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Supply parameters
         let mut param1: i32 = 42;
         let mut param1_len: SQLLEN = size_of_val(&param1) as SQLLEN;
@@ -141,15 +130,7 @@ fn test_bound_all_parameters_false_case_with_sqlexecdirect() {
         assert_eq!(get_int(hstmt, 1), param1);
         assert_eq!(get_string(hstmt, 2), param2);
 
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -157,8 +138,6 @@ fn test_bound_all_parameters_false_case_with_sqlexecdirect() {
 
 #[test]
 fn test_bound_all_parameters_false_case_with_sqlprepare_and_sqlexecute() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let mut param1: i32 = 42;
     let mut param1_len: SQLLEN = size_of_val(&param1) as SQLLEN;
     let param2 = "foo";
@@ -168,17 +147,8 @@ fn test_bound_all_parameters_false_case_with_sqlprepare_and_sqlexecute() {
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Prepare the query
         let ret_prepare = SQLPrepare(
             hstmt,
@@ -282,15 +252,7 @@ fn test_bound_all_parameters_false_case_with_sqlprepare_and_sqlexecute() {
         assert_eq!(get_string(hstmt, 1), param2);
         assert_eq!(get_int(hstmt, 2), param1);
 
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

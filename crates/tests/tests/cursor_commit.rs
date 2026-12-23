@@ -2,25 +2,9 @@ use std::ptr::null_mut;
 
 use duckdb_odbc_tests::*;
 
-fn allocate_statement(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
 // Execute a query that generates a result set
 fn simple_cursor_commit_test(dbc: SQLHANDLE) {
-    // Allocate a statement handle
-    let hstmt = allocate_statement(dbc);
+    let hstmt = alloc_statement(dbc);
 
     unsafe {
         execute_and_check!(
@@ -33,14 +17,7 @@ fn simple_cursor_commit_test(dbc: SQLHANDLE) {
             SQL_IS_UINTEGER
         );
 
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT g FROM generate_series(1,3) g(g)").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT g FROM generate_series(1,3) g(g)");
 
         let mut buf = [0 as SQLCHAR; 1024];
         let mut buf_len: SQLLEN = 0;
@@ -82,20 +59,12 @@ fn simple_cursor_commit_test(dbc: SQLHANDLE) {
         let ret = SQLFetchScroll(hstmt, SQL_FETCH_NEXT, 0);
         assert_eq!(ret, SQL_NO_DATA);
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 }
 
 fn prepared_cursor_commit_test(dbc: SQLHANDLE) {
-    // Allocate a statement handle
-    let hstmt = allocate_statement(dbc);
+    let hstmt = alloc_statement(dbc);
 
     unsafe {
         // Try to commit without an open query
@@ -108,15 +77,7 @@ fn prepared_cursor_commit_test(dbc: SQLHANDLE) {
             SQL_COMMIT
         );
 
-        // Prepare a statement
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::BOOL").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "SELECT ?::BOOL");
 
         // Commit with a prepared statement
         execute_and_check!(
@@ -128,56 +89,20 @@ fn prepared_cursor_commit_test(dbc: SQLHANDLE) {
             SQL_COMMIT
         );
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 }
 
 fn multiple_hstmt_test(dbc: SQLHANDLE) {
-    // Allocate a statement handles
-    let hstmt1 = allocate_statement(dbc);
-    let hstmt2 = allocate_statement(dbc);
+    let hstmt1 = alloc_statement(dbc);
+    let hstmt2 = alloc_statement(dbc);
 
     unsafe {
         // Execute queries on both statement handles
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt1,
-            SQLExecDirect,
-            hstmt1,
-            convert_to_sqlchar("SELECT g FROM generate_series(1,3) g(g)").as_mut_ptr(),
-            SQL_NTS
-        );
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt2,
-            SQLExecDirect,
-            hstmt2,
-            convert_to_sqlchar("SELECT g FROM generate_series(1,3) g(g)").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt1, "SELECT g FROM generate_series(1,3) g(g)");
+        exec_sql(hstmt2, "SELECT g FROM generate_series(1,3) g(g)");
 
-        // Free first statement handle
-        execute_and_check!(
-            "SQLFreeStmt (HSTMT)",
-            null_mut(),
-            SQLFreeStmt,
-            hstmt1,
-            SQL_CLOSE
-        );
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            null_mut(),
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt1
-        );
+        close_and_free_statement(hstmt1);
 
         // Commit test after the first handle is released
         execute_and_check!(
@@ -221,21 +146,7 @@ fn multiple_hstmt_test(dbc: SQLHANDLE) {
         let ret = SQLFetchScroll(hstmt2, SQL_FETCH_NEXT, 0);
         assert_eq!(ret, SQL_NO_DATA);
 
-        // Free second statement handle
-        execute_and_check!(
-            "SQLFreeStmt (HSTMT)",
-            null_mut(),
-            SQLFreeStmt,
-            hstmt2,
-            SQL_CLOSE
-        );
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            null_mut(),
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt2
-        );
+        close_and_free_statement(hstmt2);
     }
 }
 

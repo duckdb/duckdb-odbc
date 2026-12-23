@@ -10,6 +10,10 @@ use crate::common::temporal::date;
 use crate::common::temporal::interval::{self, MICROS_PER_SEC};
 use crate::common::{OdbcResult, utf8_text};
 
+/// The precision of SQL_NUMERIC_STRUCT: ODBC defines its SQL_MAX_NUMERIC_LEN (16) bytes of unscaled value as at most
+/// 38 digits. Wider DECIMALs are read and bound as characters.
+pub(crate) const MAX_NUMERIC_STRUCT_PRECISION: u8 = 38;
+
 /// Writes `s` as a 0-terminated string into a buffer of `buf_len` bytes, truncated; returns the bytes written, the
 /// terminator excluded.
 ///
@@ -19,6 +23,7 @@ pub(crate) unsafe fn write_string_utf8(s: &[u8], out_buf: *mut SQLCHAR, buf_len:
     if out_buf.is_null() || buf_len == 0 {
         return 0;
     }
+
     let len_bytes = s.len().min(buf_len - 1);
     // SAFETY: len_bytes + 1 <= buf_len bytes fit the buffer.
     unsafe {
@@ -42,6 +47,7 @@ pub(crate) unsafe fn write_string_utf16(
     if out_buf.is_null() {
         return (0, utf16_vec);
     }
+
     let unit = size_of::<SQLWCHAR>();
     let buf_len_even = buf_len_bytes - buf_len_bytes % 2;
     if buf_len_even <= unit {
@@ -51,6 +57,7 @@ pub(crate) unsafe fn write_string_utf16(
         }
         return (0, utf16_vec);
     }
+
     let len_chars = (utf16_vec.len() * unit).min(buf_len_even - unit) / unit;
     // SAFETY: len_chars + 1 units fit buf_len_even bytes.
     unsafe {
@@ -60,15 +67,46 @@ pub(crate) unsafe fn write_string_utf16(
     (len_chars, utf16_vec)
 }
 
+/// The character width of the strings an entry point writes: UTF-8 for the narrow variant, UTF-16 for the wide one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CharType {
+    Narrow,
+    Wide,
+}
+
+/// Writes `s` as a 0-terminated `char_type` string into a buffer of `buf_len` bytes, truncated; returns the
+/// characters written, the terminator excluded, and the length of the whole string in characters.
+///
+/// # Safety
+/// `out_buf` must be null or valid for writing `buf_len` bytes.
+pub(crate) unsafe fn write_text(
+    s: &str,
+    char_type: CharType,
+    out_buf: SQLPOINTER,
+    buf_len: usize,
+) -> (usize, usize) {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        match char_type {
+            CharType::Narrow => (
+                write_string_utf8(s.as_bytes(), out_buf.cast(), buf_len),
+                s.len(),
+            ),
+            CharType::Wide => {
+                let (written, utf16) = write_string_utf16(s, out_buf.cast(), buf_len);
+                (written, utf16.len())
+            }
+        }
+    }
+}
+
 /// Stores `val` at `ptr`, which need not be aligned; nothing happens for a null pointer.
 ///
 /// # Safety
 /// `ptr` must be null or valid for writing a `T`.
 pub(crate) unsafe fn store<T>(ptr: *mut c_void, val: T) {
-    if !ptr.is_null() {
-        // SAFETY: the caller guarantees a writable T.
-        unsafe { ptr.cast::<T>().write_unaligned(val) };
-    }
+    // SAFETY: forwarded from the caller.
+    unsafe { write_if_not_null(ptr.cast::<T>(), val) };
 }
 
 /// Writes `val` to `ptr` unless it is null.
@@ -131,6 +169,7 @@ pub(crate) unsafe fn convert_sqlchar_to_bytes(str: *const SQLCHAR, str_len: SQLI
             .to_bytes()
             .to_vec();
     }
+
     let len = usize::try_from(str_len).unwrap_or(0);
     // SAFETY: the caller guarantees len readable bytes.
     unsafe { std::slice::from_raw_parts(str, len) }.to_vec()
@@ -182,7 +221,7 @@ pub(crate) fn get_string_as_identifier(s: &str) -> String {
     if quoted {
         collapse_spaces(s, true)
     } else {
-        crate::common::string_util::upper(&collapse_spaces(s, false))
+        collapse_spaces(s, false).to_ascii_uppercase()
     }
 }
 
@@ -209,15 +248,8 @@ pub(crate) fn parse_string_filter(
     filter
 }
 
-/// The query of SQLColumns.
-pub(crate) fn get_query_duckdb_columns(
-    catalog_filter: &str,
-    schema_filter: &str,
-    table_filter: &str,
-    column_filter: &str,
-) -> String {
-    let mut sql_duckdb_columns = String::from(
-        r#"
+// The query of SQLColumns without its WHERE and ORDER BY clauses.
+const DUCKDB_COLUMNS_SELECT: &str = r#"
         SELECT * EXCLUDE (mapping, data_type_no_typmod)
         FROM (
             SELECT NULL::VARCHAR AS "TABLE_CAT",
@@ -326,8 +358,16 @@ pub(crate) fn get_query_duckdb_columns(
             END AS "IS_NULLABLE"
             FROM duckdb_columns
         )
-	"#,
-    );
+	"#;
+
+/// The query of SQLColumns.
+pub(crate) fn get_query_duckdb_columns(
+    catalog_filter: &str,
+    schema_filter: &str,
+    table_filter: &str,
+    column_filter: &str,
+) -> String {
+    let mut sql_duckdb_columns = String::from(DUCKDB_COLUMNS_SELECT);
     sql_duckdb_columns += " WHERE ";
     for filter in [catalog_filter, schema_filter, table_filter] {
         if !filter.is_empty() {

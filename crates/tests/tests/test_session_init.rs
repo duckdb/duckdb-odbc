@@ -70,54 +70,6 @@ fn driver_connect(dbc: SQLHANDLE, conn_str: &str) -> SQLRETURN {
     }
 }
 
-fn exec_direct_and_check(hstmt: SQLHSTMT, query: &str) {
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(query).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
-}
-
-fn alloc_stmt(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = null_mut();
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
-fn close_and_free_stmt(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
-}
-
-fn dbc_diagnostic(dbc: SQLHANDLE) -> (String, String) {
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic_wide(&mut state, &mut message, dbc, SQL_HANDLE_DBC);
-    (state, message)
-}
-
 #[test]
 fn test_session_init_for_db_only() {
     let tmpdir = TempDirectory::new();
@@ -130,11 +82,11 @@ fn test_session_init_for_db_only() {
 
     let (env, dbc) = connect_to_database();
 
-    let hstmt = alloc_stmt(dbc);
-    exec_direct_and_check(hstmt, "DROP TABLE tab1");
-    exec_direct_and_check(hstmt, "DROP TABLE tab2");
+    let hstmt = alloc_statement(dbc);
+    exec_sql(hstmt, "DROP TABLE tab1");
+    exec_sql(hstmt, "DROP TABLE tab2");
 
-    close_and_free_stmt(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -150,8 +102,8 @@ fn test_session_init_for_db_and_connection() {
 
     let (env, dbc) = connect_to_database();
 
-    let hstmt = alloc_stmt(dbc);
-    exec_direct_and_check(hstmt, "SELECT * FROM tab1");
+    let hstmt = alloc_statement(dbc);
+    exec_sql(hstmt, "SELECT * FROM tab1");
 
     let mut fetched: i32 = -1;
     unsafe {
@@ -169,7 +121,7 @@ fn test_session_init_for_db_and_connection() {
         );
     }
 
-    close_and_free_stmt(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -185,10 +137,10 @@ fn test_session_init_for_connection_only() {
 
     let (env, dbc) = connect_to_database();
 
-    let hstmt = alloc_stmt(dbc);
-    exec_direct_and_check(hstmt, "DROP TABLE tab1");
+    let hstmt = alloc_statement(dbc);
+    exec_sql(hstmt, "DROP TABLE tab1");
 
-    close_and_free_stmt(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -204,7 +156,7 @@ fn test_session_init_fail_no_file() {
     let ret = driver_connect(dbc, "DSN=DuckDB");
     assert_eq!(ret, SQL_ERROR);
 
-    let (state, message) = dbc_diagnostic(dbc);
+    let (state, message) = access_diagnostic_wide(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "IM003");
     assert!(
         message.contains("Specified session init SQL file not found"),
@@ -229,10 +181,10 @@ fn test_session_init_sha256() {
 
     let (env, dbc) = connect_to_database();
 
-    let hstmt = alloc_stmt(dbc);
-    exec_direct_and_check(hstmt, "DROP TABLE tab1");
+    let hstmt = alloc_statement(dbc);
+    exec_sql(hstmt, "DROP TABLE tab1");
 
-    close_and_free_stmt(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -254,7 +206,7 @@ fn test_session_init_sha256_fail() {
     let ret = driver_connect(dbc, "DSN=DuckDB");
     assert_eq!(ret, SQL_ERROR);
 
-    let (state, message) = dbc_diagnostic(dbc);
+    let (state, message) = access_diagnostic_wide(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "IM003");
     assert!(
         message.contains("Session init SQL file SHA-256 mismatch"),
@@ -279,7 +231,7 @@ fn test_session_init_conn_string_prohibited() {
     let ret = driver_connect(dbc, &conn_str);
     assert_eq!(ret, SQL_ERROR);
 
-    let (state, message) = dbc_diagnostic(dbc);
+    let (state, message) = access_diagnostic_wide(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "01S09");
     assert!(
         message.contains(
@@ -305,7 +257,7 @@ fn test_session_init_tracing() {
     let ret = driver_connect(dbc, "DSN=DuckDB");
     assert_eq!(ret, SQL_SUCCESS_WITH_INFO);
 
-    let (state, message) = dbc_diagnostic(dbc);
+    let (state, message) = access_diagnostic_wide(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "01000");
     assert_eq!(
         message,
@@ -331,7 +283,7 @@ fn test_session_init_invalid_file() {
     let ret = driver_connect(dbc, "DSN=DuckDB");
     assert_eq!(ret, SQL_ERROR);
 
-    let (state, message) = dbc_diagnostic(dbc);
+    let (state, message) = access_diagnostic_wide(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "IM003");
     assert!(!message.is_empty());
 
@@ -353,7 +305,7 @@ fn test_session_init_file_with_bad_sql() {
     let ret = driver_connect(dbc, "DSN=DuckDB");
     assert_eq!(ret, SQL_ERROR);
 
-    let (state, message) = dbc_diagnostic(dbc);
+    let (state, message) = access_diagnostic_wide(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "42000");
     assert!(!message.is_empty());
 

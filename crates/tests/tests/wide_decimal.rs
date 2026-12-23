@@ -3,7 +3,7 @@
 //! that matter to the driver: just past the 128-bit tier, the 256-bit range, the last width that fits a byte, and
 //! one that does not.
 
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::mem::MaybeUninit;
 use std::ptr::null_mut;
 
@@ -21,20 +21,24 @@ const fn wide(width: u32, scale: u32) -> WideType {
 
 const WIDE_TYPES: [WideType; 4] = [wide(39, 2), wide(76, 10), wide(255, 0), wide(300, 150)];
 
-fn type_name(ty: &WideType) -> String {
-    format!("DECIMAL({},{})", ty.width, ty.scale)
+impl fmt::Display for WideType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DECIMAL({},{})", self.width, self.scale)
+    }
 }
 
-// A value that uses every digit of the type, e.g. 1234567.89 for DECIMAL(9,2)
-fn full_width_value(ty: &WideType, negative: bool) -> String {
-    let mut result = String::from(if negative { "-" } else { "" });
-    for i in 0..ty.width {
-        if i == ty.width - ty.scale {
-            result += if i == 0 { "0." } else { "." };
+impl WideType {
+    // A value that uses every digit of the type, e.g. 1234567.89 for DECIMAL(9,2)
+    fn full_width_value(self, negative: bool) -> String {
+        let mut result = String::from(if negative { "-" } else { "" });
+        for i in 0..self.width {
+            if i == self.width - self.scale {
+                result += if i == 0 { "0." } else { "." };
+            }
+            result.push((b'1' + (i % 9) as u8) as char);
         }
-        result.push((b'1' + (i % 9) as u8) as char);
+        result
     }
-    result
 }
 
 fn fetch_char(hstmt: SQLHSTMT, col: SQLUSMALLINT) -> String {
@@ -56,6 +60,7 @@ fn fetch_char(hstmt: SQLHSTMT, col: SQLUSMALLINT) -> String {
     if content_len == SQL_NULL_DATA {
         return "NULL".to_string();
     }
+
     let content = convert_to_string(&content);
     assert_eq!(content_len, content.len() as SQLLEN);
     content
@@ -115,31 +120,6 @@ fn has_state(hstmt: SQLHSTMT, state: &str) -> bool {
     diagnostic_states(hstmt).iter().any(|entry| entry == state)
 }
 
-fn exec_direct(hstmt: SQLHSTMT, query: &str) {
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(query).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
-}
-
-fn close_cursor(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
-    }
-}
-
 // The unscaled value of a SQL_NUMERIC_STRUCT as decimal digits, with the sign
 fn numeric_to_string(numeric: &SQL_NUMERIC_STRUCT) -> String {
     let mut val = numeric.val;
@@ -160,33 +140,6 @@ fn numeric_to_string(numeric: &SQL_NUMERIC_STRUCT) -> String {
         }
     }
     format!("{}{digits}", if numeric.sign == 0 { "-" } else { "" })
-}
-
-fn alloc_statement(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
-fn free_statement(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
 }
 
 fn col_attribute_numeric(
@@ -240,11 +193,11 @@ fn test_wide_decimal_column_metadata() {
 
     let mut query = String::from("SELECT ");
     for ty in &WIDE_TYPES {
-        query += &format!("NULL::{} AS d{}, ", type_name(ty), ty.width);
+        query += &format!("NULL::{ty} AS d{}, ", ty.width);
     }
     // decimal arithmetic widens past 38 digits by default
     query += "999999999999999999999999999999999999.99::DECIMAL(38,2) + 1::DECIMAL(38,2) AS s";
-    exec_direct(hstmt, &query);
+    exec_sql(hstmt, &query);
 
     let mut num_cols: SQLSMALLINT = 0;
     unsafe {
@@ -313,12 +266,12 @@ fn test_wide_decimal_column_metadata() {
     close_cursor(hstmt);
 
     // the narrow tiers are unchanged
-    exec_direct(hstmt, "SELECT 1::DECIMAL(38,2)");
+    exec_sql(hstmt, "SELECT 1::DECIMAL(38,2)");
     assert_eq!(col_attribute_type_name(hstmt, 1), "INT128");
     close_cursor(hstmt);
 
     // a table column, through SQLColumns
-    exec_direct(
+    exec_sql(
         hstmt,
         "CREATE OR REPLACE TABLE wide_decimal_meta (d DECIMAL(300,150))",
     );
@@ -344,7 +297,7 @@ fn test_wide_decimal_column_metadata() {
     assert_eq!(fetch_char(hstmt, 7), "300");
     assert_eq!(fetch_char(hstmt, 9), "150");
     close_cursor(hstmt);
-    exec_direct(hstmt, "DROP TABLE wide_decimal_meta");
+    exec_sql(hstmt, "DROP TABLE wide_decimal_meta");
 
     free_statement(hstmt);
     disconnect_from_database(env, dbc);
@@ -357,13 +310,9 @@ fn test_fetching_wide_decimal_as_characters() {
 
     for ty in &WIDE_TYPES {
         for negative in [false, true] {
-            let value = full_width_value(ty, negative);
-            let query = format!(
-                "SELECT '{value}'::{}, NULL::{}",
-                type_name(ty),
-                type_name(ty)
-            );
-            exec_direct(hstmt, &query);
+            let value = ty.full_width_value(negative);
+            let query = format!("SELECT '{value}'::{ty}, NULL::{ty}");
+            exec_sql(hstmt, &query);
             unsafe {
                 execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
             }
@@ -371,7 +320,7 @@ fn test_fetching_wide_decimal_as_characters() {
             assert_eq!(fetch_char(hstmt, 2), "NULL");
             close_cursor(hstmt);
 
-            exec_direct(hstmt, &query);
+            exec_sql(hstmt, &query);
             unsafe {
                 execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
             }
@@ -382,7 +331,7 @@ fn test_fetching_wide_decimal_as_characters() {
     }
 
     // the result of arithmetic that no longer fits 38 digits
-    exec_direct(
+    exec_sql(
         hstmt,
         "SELECT 999999999999999999999999999999999999.99::DECIMAL(38,2) + 0.01::DECIMAL(38,2)",
     );
@@ -397,8 +346,8 @@ fn test_fetching_wide_decimal_as_characters() {
 
     // bound columns
     let ty = wide(300, 150);
-    let value = full_width_value(&ty, true);
-    exec_direct(hstmt, &format!("SELECT '{value}'::{}", type_name(&ty)));
+    let value = ty.full_width_value(true);
+    exec_sql(hstmt, &format!("SELECT '{value}'::{ty}"));
     let mut content = vec![0 as SQLCHAR; 1024];
     let mut content_len: SQLLEN = 0;
     unsafe {
@@ -441,7 +390,7 @@ fn check_numeric_fits(
     expected_unscaled: &str,
     expected_scale: i32,
 ) {
-    exec_direct(hstmt, &format!("SELECT '{value}'::{}", type_name(&ty)));
+    exec_sql(hstmt, &format!("SELECT '{value}'::{ty}"));
     let mut numeric = SQL_NUMERIC_STRUCT {
         precision: 0xAB,
         scale: 0xABu8 as SQLSCHAR,
@@ -473,7 +422,7 @@ fn check_numeric_fits(
 // Fetches a value of the type as SQL_C_NUMERIC; the value does not fit SQL_NUMERIC_STRUCT
 #[track_caller]
 fn check_numeric_out_of_range(hstmt: SQLHSTMT, value: &str, ty: WideType) {
-    exec_direct(hstmt, &format!("SELECT '{value}'::{}", type_name(&ty)));
+    exec_sql(hstmt, &format!("SELECT '{value}'::{ty}"));
     let mut numeric = SQL_NUMERIC_STRUCT::default();
     let mut numeric_len: SQLLEN = 0;
     let ret = unsafe {
@@ -488,9 +437,7 @@ fn check_numeric_out_of_range(hstmt: SQLHSTMT, value: &str, ty: WideType) {
         )
     };
     assert_eq!(ret, SQL_ERROR);
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+    let (state, _) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
     assert_eq!(state, "22003");
     // the value is still there for a type that holds it (with the zeros that pad the fraction to the scale)
     assert!(fetch_char(hstmt, 1).starts_with(value));
@@ -502,6 +449,16 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
     let (env, dbc) = connect_to_database();
     let hstmt = alloc_statement(dbc);
 
+    fetch_numerics_that_fit(hstmt);
+    fetch_numerics_out_of_range(hstmt);
+    fetch_null_numeric(hstmt);
+    fetch_decimal_as_double(hstmt);
+
+    free_statement(hstmt);
+    disconnect_from_database(env, dbc);
+}
+
+fn fetch_numerics_that_fit(hstmt: SQLHSTMT) {
     let max38 = "99999999999999999999999999999999999999";
     let neg_max38 = format!("-{max38}");
 
@@ -584,7 +541,9 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
         "1",
         38,
     );
+}
 
+fn fetch_numerics_out_of_range(hstmt: SQLHSTMT) {
     // values that need more than 38 digits are refused, never truncated
     check_numeric_out_of_range(
         hstmt,
@@ -633,12 +592,14 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
         wide(300, 150),
     );
     for ty in WIDE_TYPES {
-        check_numeric_out_of_range(hstmt, &full_width_value(&ty, false), ty);
-        check_numeric_out_of_range(hstmt, &full_width_value(&ty, true), ty);
+        check_numeric_out_of_range(hstmt, &ty.full_width_value(false), ty);
+        check_numeric_out_of_range(hstmt, &ty.full_width_value(true), ty);
     }
+}
 
+fn fetch_null_numeric(hstmt: SQLHSTMT) {
     // NULL
-    exec_direct(hstmt, "SELECT NULL::DECIMAL(300,150)");
+    exec_sql(hstmt, "SELECT NULL::DECIMAL(300,150)");
     let mut numeric = SQL_NUMERIC_STRUCT::default();
     let mut numeric_len: SQLLEN = 0;
     unsafe {
@@ -657,9 +618,11 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
     }
     assert_eq!(numeric_len, SQL_NULL_DATA);
     close_cursor(hstmt);
+}
 
+fn fetch_decimal_as_double(hstmt: SQLHSTMT) {
     // a conversion the application asks for is the engine's cast
-    exec_direct(hstmt, "SELECT '1.5'::DECIMAL(300,150)");
+    exec_sql(hstmt, "SELECT '1.5'::DECIMAL(300,150)");
     let mut double_val: SQLDOUBLE = 0.0;
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -677,9 +640,6 @@ fn test_fetching_wide_decimal_as_sql_c_numeric() {
     }
     assert_eq!(double_val, 1.5);
     close_cursor(hstmt);
-
-    free_statement(hstmt);
-    disconnect_from_database(env, dbc);
 }
 
 #[test]
@@ -687,28 +647,25 @@ fn test_binding_parameters_to_wide_decimal() {
     let (env, dbc) = connect_to_database();
     let hstmt = alloc_statement(dbc);
 
+    bind_character_parameters(hstmt);
+    insert_wide_character_parameter(hstmt);
+    bind_numeric_structs(hstmt);
+
+    free_statement(hstmt);
+    disconnect_from_database(env, dbc);
+}
+
+fn bind_character_parameters(hstmt: SQLHSTMT) {
     // character parameters, declared as SQL_DECIMAL and as SQL_VARCHAR
     for ty in &WIDE_TYPES {
         for sql_type in [SQL_DECIMAL, SQL_NUMERIC, SQL_VARCHAR] {
             for negative in [false, true] {
-                let value = full_width_value(ty, negative);
+                let value = ty.full_width_value(negative);
                 let mut value_buf = convert_to_sqlchar(&value);
                 let mut value_len: SQLLEN = SQL_NTS as SQLLEN;
                 let mut value_len2: SQLLEN = SQL_NTS as SQLLEN;
                 unsafe {
-                    execute_and_check!(
-                        "SQLPrepare",
-                        hstmt,
-                        SQLPrepare,
-                        hstmt,
-                        convert_to_sqlchar(&format!(
-                            "SELECT ?::{}, typeof(?::{})",
-                            type_name(ty),
-                            type_name(ty)
-                        ))
-                        .as_mut_ptr(),
-                        SQL_NTS
-                    );
+                    prepare(hstmt, &format!("SELECT ?::{ty}, typeof(?::{ty})"));
                     execute_and_check!(
                         "SQLBindParameter",
                         hstmt,
@@ -743,7 +700,7 @@ fn test_binding_parameters_to_wide_decimal() {
                     execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
                 }
                 assert_eq!(fetch_char(hstmt, 1), value);
-                assert_eq!(fetch_char(hstmt, 2), type_name(ty));
+                assert_eq!(fetch_char(hstmt, 2), ty.to_string());
                 close_cursor(hstmt);
                 unsafe {
                     execute_and_check!(
@@ -757,26 +714,20 @@ fn test_binding_parameters_to_wide_decimal() {
             }
         }
     }
+}
 
+fn insert_wide_character_parameter(hstmt: SQLHSTMT) {
     // wide character parameters into a table
-    exec_direct(
+    exec_sql(
         hstmt,
         "CREATE OR REPLACE TABLE wide_decimal_params (id INTEGER, d DECIMAL(300,150))",
     );
     let ty = wide(300, 150);
-    let value = full_width_value(&ty, true);
-    let mut wide_value: Vec<SQLWCHAR> = value.bytes().map(SQLWCHAR::from).collect();
-    wide_value.push(0);
+    let value = ty.full_width_value(true);
+    let mut wide_value = convert_to_sqlwchar_nts(&value);
     let mut wide_len: SQLLEN = SQL_NTS as SQLLEN;
     unsafe {
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("INSERT INTO wide_decimal_params VALUES (1, ?)").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "INSERT INTO wide_decimal_params VALUES (1, ?)");
         execute_and_check!(
             "SQLBindParameter",
             hstmt,
@@ -801,14 +752,16 @@ fn test_binding_parameters_to_wide_decimal() {
             SQL_RESET_PARAMS
         );
     }
-    exec_direct(hstmt, "SELECT d FROM wide_decimal_params");
+    exec_sql(hstmt, "SELECT d FROM wide_decimal_params");
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
     }
     assert_eq!(fetch_char(hstmt, 1), value);
     close_cursor(hstmt);
-    exec_direct(hstmt, "DROP TABLE wide_decimal_params");
+    exec_sql(hstmt, "DROP TABLE wide_decimal_params");
+}
 
+fn bind_numeric_structs(hstmt: SQLHSTMT) {
     // a SQL_NUMERIC_STRUCT parameter holds at most 38 digits, which a wide DECIMAL takes as they are
     let mut numeric = SQL_NUMERIC_STRUCT {
         sign: 0,
@@ -822,14 +775,9 @@ fn test_binding_parameters_to_wide_decimal() {
     };
     let mut numeric_len: SQLLEN = size_of_val(&numeric) as SQLLEN;
     unsafe {
-        execute_and_check!(
-            "SQLPrepare",
+        prepare(
             hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::DECIMAL(76,10) * 1000000000000::DECIMAL(13,0)")
-                .as_mut_ptr(),
-            SQL_NTS
+            "SELECT ?::DECIMAL(76,10) * 1000000000000::DECIMAL(13,0)",
         );
         execute_and_check!(
             "SQLBindParameter",
@@ -868,14 +816,7 @@ fn test_binding_parameters_to_wide_decimal() {
     // diagnostic, also when the width does not fit the 16 bits of the descriptor field
     for precision in [39, 76, 255, 300, 65537 as SQLULEN] {
         unsafe {
-            execute_and_check!(
-                "SQLPrepare",
-                hstmt,
-                SQLPrepare,
-                hstmt,
-                convert_to_sqlchar("SELECT ?::DECIMAL(300,2)").as_mut_ptr(),
-                SQL_NTS
-            );
+            prepare(hstmt, "SELECT ?::DECIMAL(300,2)");
             execute_and_check!(
                 "SQLBindParameter",
                 hstmt,
@@ -903,9 +844,6 @@ fn test_binding_parameters_to_wide_decimal() {
             );
         }
     }
-
-    free_statement(hstmt);
-    disconnect_from_database(env, dbc);
 }
 
 fn fetch(hstmt: SQLHSTMT) {
@@ -960,12 +898,12 @@ fn test_wide_decimal_metadata_that_does_not_fit_the_odbc_fields() {
 
     for ty in &types {
         if let Some(max_decimal_width) = ty.max_decimal_width {
-            exec_direct(
+            exec_sql(
                 hstmt,
                 &format!("SET max_decimal_width = {max_decimal_width}"),
             );
         }
-        exec_direct(
+        exec_sql(
             hstmt,
             &format!(
                 "CREATE OR REPLACE TABLE wide_decimal_oversized (d {}, n DECIMAL(10,2))",
@@ -1002,7 +940,7 @@ fn test_wide_decimal_metadata_that_does_not_fit_the_odbc_fields() {
         assert_eq!(unsafe { SQLFetch(hstmt) }, SQL_NO_DATA);
         close_cursor(hstmt);
 
-        exec_direct(hstmt, "SELECT d FROM wide_decimal_oversized");
+        exec_sql(hstmt, "SELECT d FROM wide_decimal_oversized");
         let mut col_name = [0 as SQLCHAR; 64];
         let mut col_name_len: SQLSMALLINT = 0;
         let mut col_type: SQLSMALLINT = 0;
@@ -1036,9 +974,9 @@ fn test_wide_decimal_metadata_that_does_not_fit_the_odbc_fields() {
         assert_eq!(attr, ty.scale);
         close_cursor(hstmt);
 
-        exec_direct(hstmt, "DROP TABLE wide_decimal_oversized");
+        exec_sql(hstmt, "DROP TABLE wide_decimal_oversized");
         if ty.max_decimal_width.is_some() {
-            exec_direct(hstmt, "RESET max_decimal_width");
+            exec_sql(hstmt, "RESET max_decimal_width");
         }
     }
 
@@ -1050,7 +988,7 @@ fn test_wide_decimal_metadata_that_does_not_fit_the_odbc_fields() {
         &format!("15{}", "0".repeat(36)),
         37,
     );
-    exec_direct(hstmt, "SELECT '-2.25'::DECIMAL(100000,40000)");
+    exec_sql(hstmt, "SELECT '-2.25'::DECIMAL(100000,40000)");
     fetch(hstmt);
     let mut content = vec![0 as SQLCHAR; 40_100];
     let mut content_len: SQLLEN = 0;
@@ -1089,7 +1027,7 @@ fn check_fixed_type<T: Copy + Debug + PartialEq>(
     expected: Option<T>,
 ) {
     let context = format!("value {value}::{ty} as C type {c_type}");
-    exec_direct(hstmt, &format!("SELECT '{value}'::{ty}"));
+    exec_sql(hstmt, &format!("SELECT '{value}'::{ty}"));
     fetch(hstmt);
     let mut target = MaybeUninit::<T>::uninit();
     let mut target_len: SQLLEN = 0;
@@ -1111,9 +1049,7 @@ fn check_fixed_type<T: Copy + Debug + PartialEq>(
         assert_eq!(unsafe { target.assume_init() }, expected, "{context}");
     } else {
         assert_eq!(ret, SQL_ERROR, "{context}");
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "22003", "{context}: {message}");
         assert_eq!(fetch_char(hstmt, 1), value);
     }
@@ -1185,7 +1121,7 @@ fn test_fetching_wide_decimal_as_integer_and_floating_point_types() {
     );
 
     // SQL_C_DEFAULT is characters, as for the narrow tiers
-    exec_direct(
+    exec_sql(
         hstmt,
         &format!("SELECT '-{digits50}'::DECIMAL(50,0), NULL::DECIMAL(50,0)"),
     );
@@ -1234,14 +1170,14 @@ fn test_wide_decimal_nested_in_other_types() {
     let hstmt = alloc_statement(dbc);
 
     let ty = wide(76, 10);
-    let name = type_name(&ty);
-    let value = full_width_value(&ty, false);
-    let negative = full_width_value(&ty, true);
+    let name = ty.to_string();
+    let value = ty.full_width_value(false);
+    let negative = ty.full_width_value(true);
     let (v, n) = (
         format!("'{value}'::{name}"),
         format!("'{negative}'::{name}"),
     );
-    exec_direct(
+    exec_sql(
         hstmt,
         &format!(
             "SELECT [{v}, NULL, {n}] AS l, {{'a': {v}, 'b': NULL::{name}}} AS s, MAP {{{v}: {n}}} AS m, \
@@ -1256,7 +1192,7 @@ fn test_wide_decimal_nested_in_other_types() {
     assert_eq!(fetch_char(hstmt, 5), "NULL");
     close_cursor(hstmt);
 
-    exec_direct(hstmt, &format!("SELECT [{v}, NULL, {n}]"));
+    exec_sql(hstmt, &format!("SELECT [{v}, NULL, {n}]"));
     fetch(hstmt);
     assert_eq!(
         fetch_wchar(hstmt, 1),
@@ -1406,7 +1342,7 @@ fn test_bulk_fetch_of_wide_decimal_with_column_wise_binding() {
     };
 
     // as characters, every value is returned, the wide one included
-    exec_direct(hstmt, &bulk_query(Some(WIDE_ROW)));
+    exec_sql(hstmt, &bulk_query(Some(WIDE_ROW)));
     let target = chars.0.cast::<[SQLCHAR; 64]>();
     bind_col(hstmt, 2, SQL_C_CHAR, target, chars_len.0.cast());
     bind_twice();
@@ -1434,7 +1370,7 @@ fn test_bulk_fetch_of_wide_decimal_with_column_wise_binding() {
     close_cursor(hstmt);
 
     // as SQL_C_NUMERIC, values that fit the struct
-    exec_direct(hstmt, &bulk_query(None));
+    exec_sql(hstmt, &bulk_query(None));
     let target = numerics.0.cast::<SQL_NUMERIC_STRUCT>();
     bind_col(hstmt, 2, SQL_C_NUMERIC, target, numerics_len.0.cast());
     bind_twice();
@@ -1461,7 +1397,7 @@ fn test_bulk_fetch_of_wide_decimal_with_column_wise_binding() {
     close_cursor(hstmt);
 
     // a value that does not fit the struct is an error of its row, also when the columns after it convert
-    exec_direct(hstmt, &bulk_query(Some(WIDE_ROW)));
+    exec_sql(hstmt, &bulk_query(Some(WIDE_ROW)));
     fetch(hstmt);
     assert_eq!(rows_fetched.get(), ROWSET_SIZE);
     check_failed_rowset(hstmt, &rows_fetched, &row_status);
@@ -1507,7 +1443,7 @@ fn test_bulk_fetch_of_wide_decimal_with_row_wise_binding() {
 
     let rows = Bound::new([Row::default(); ROWSET_SIZE]);
     let first = rows.0.cast::<Row>();
-    exec_direct(hstmt, &bulk_query(Some(WIDE_ROW)));
+    exec_sql(hstmt, &bulk_query(Some(WIDE_ROW)));
     // SAFETY: the fields of the first row of the buffer.
     let (numeric, numeric_len, twice, twice_len) = unsafe {
         (
@@ -1563,7 +1499,7 @@ fn test_fetch_of_bound_wide_decimal_one_row_at_a_time() {
     let numeric_len = Bound::new(0 as SQLLEN);
     let twice = Bound::new(0 as SQLINTEGER);
     let twice_len = Bound::new(0 as SQLLEN);
-    exec_direct(hstmt, &bulk_query(Some(WIDE_ROW)));
+    exec_sql(hstmt, &bulk_query(Some(WIDE_ROW)));
     bind_col(hstmt, 2, SQL_C_NUMERIC, numeric.0, numeric_len.0);
     bind_col(hstmt, 3, SQL_C_SLONG, twice.0, twice_len.0);
     for (row, value) in BULK_VALUES.iter().enumerate() {
@@ -1641,13 +1577,13 @@ fn test_wide_decimal_parameters_and_max_decimal_width() {
     let narrow_value = "12345678901234567890123456789012345.678";
     let count_less = "SELECT count(*) FROM wide_decimal_limit WHERE d < ?";
 
-    exec_direct(
+    exec_sql(
         hstmt,
         "CREATE OR REPLACE TABLE wide_decimal_limit (d DECIMAL(38,3))",
     );
-    exec_direct(hstmt, "INSERT INTO wide_decimal_limit VALUES (1.5)");
+    exec_sql(hstmt, "INSERT INTO wide_decimal_limit VALUES (1.5)");
     // the session has no DECIMAL of more than 38 digits
-    exec_direct(hstmt, "SET max_decimal_width = 38");
+    exec_sql(hstmt, "SET max_decimal_width = 38");
 
     for sql_type in [SQL_DECIMAL, SQL_NUMERIC, SQL_VARCHAR] {
         // a parameter of 38 digits is exact; the driver passes the characters on, and does not build a DECIMAL of the
@@ -1683,7 +1619,7 @@ fn test_wide_decimal_parameters_and_max_decimal_width() {
         }
     }
     free_stmt_option(hstmt, SQL_RESET_PARAMS);
-    exec_direct(
+    exec_sql(
         hstmt,
         "SELECT count(*), min(d), max(d) FROM wide_decimal_limit",
     );
@@ -1694,7 +1630,7 @@ fn test_wide_decimal_parameters_and_max_decimal_width() {
     close_cursor(hstmt);
 
     // a SQL_NUMERIC_STRUCT parameter of 38 digits is within every limit of the session, also one below 38
-    exec_direct(hstmt, "SET max_decimal_width = 10");
+    exec_sql(hstmt, "SET max_decimal_width = 10");
     let mut numeric = SQL_NUMERIC_STRUCT {
         sign: 0,
         precision: 38,
@@ -1743,7 +1679,7 @@ fn test_wide_decimal_parameters_and_max_decimal_width() {
     // with the default limit the same parameter of 50 digits is exact as a wide DECIMAL, and still does not fit the
     // column of 38 digits
     free_stmt_option(hstmt, SQL_RESET_PARAMS);
-    exec_direct(hstmt, "RESET max_decimal_width");
+    exec_sql(hstmt, "RESET max_decimal_width");
     let query = "SELECT ?::DECIMAL(50,3)";
     let ret = execute_with_char_param(hstmt, query, wide_value, SQL_DECIMAL, 50, 3);
     odbc_check(ret, "SQLExecute", hstmt);
@@ -1755,11 +1691,11 @@ fn test_wide_decimal_parameters_and_max_decimal_width() {
     assert_eq!(ret, SQL_ERROR);
     assert!(!diagnostic_states(hstmt).is_empty());
     free_stmt_option(hstmt, SQL_RESET_PARAMS);
-    exec_direct(hstmt, "SELECT count(*) FROM wide_decimal_limit");
+    exec_sql(hstmt, "SELECT count(*) FROM wide_decimal_limit");
     fetch(hstmt);
     assert_eq!(fetch_char(hstmt, 1), "1");
     close_cursor(hstmt);
-    exec_direct(hstmt, "DROP TABLE wide_decimal_limit");
+    exec_sql(hstmt, "DROP TABLE wide_decimal_limit");
 
     free_statement(hstmt);
     disconnect_from_database(env, dbc);

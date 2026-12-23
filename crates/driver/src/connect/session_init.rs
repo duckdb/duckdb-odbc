@@ -36,20 +36,16 @@ impl SessionInitSqlFile {
     }
 }
 
-fn is_regex_space(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
-}
-
 // The length of the marker at the start of `text`, if it starts with one.
 fn marker_len(text: &[u8]) -> Option<usize> {
     let mut pos = text.strip_prefix(b"/*").map(|_| 2)?;
-    while pos < text.len() && is_regex_space(text[pos]) {
+    while pos < text.len() && string_util::is_space(text[pos]) {
         pos += 1;
     }
     pos += text[pos..]
         .strip_prefix(CONN_INIT_MARKER_WORD.as_bytes())
         .map(|_| CONN_INIT_MARKER_WORD.len())?;
-    while pos < text.len() && is_regex_space(text[pos]) {
+    while pos < text.len() && string_util::is_space(text[pos]) {
         pos += 1;
     }
     text[pos..].strip_prefix(b"*/").map(|_| pos + 2)
@@ -90,6 +86,7 @@ pub(crate) fn read_sql_file(
         )
         .into());
     }
+
     let file_size = file_io::file_size_bytes(session_init_sql_file)?;
     if file_size > SQL_FILE_MAX_SIZE_BYTES {
         return Err(format!(
@@ -97,7 +94,8 @@ pub(crate) fn read_sql_file(
         )
         .into());
     }
-    let file_bytes = file_io::file_read_to_string(session_init_sql_file, file_size)?;
+
+    let file_bytes = file_io::file_read_bytes(session_init_sql_file, file_size)?;
 
     if !session_init_sql_file_sha256.is_empty() {
         let expected_sha256 = session_init_sql_file_sha256.to_ascii_lowercase();
@@ -120,6 +118,7 @@ pub(crate) fn read_sql_file(
         )
         .into());
     }
+
     let db_init_sql = string_util::trim_string(parts[0]);
     let conn_init_sql = parts
         .get(1)
@@ -134,6 +133,7 @@ pub(crate) fn read_sql_file(
 /// Runs the db init SQL on a new database.
 pub(crate) fn run_db_init(instance: &Instance, db_init_sql: &str) -> OdbcResult<()> {
     let conn = instance.connect()?;
+
     for statement in conn.parse(db_init_sql)? {
         conn.execute(statement?, Parameters::None)?;
     }
@@ -155,7 +155,7 @@ fn run_query_with_stmt(dbc: &mut OdbcHandleDbc, query: &str) -> SQLRETURN {
                 // the message as it fits the 1024 bytes buffer of SQLGetDiagRec
                 let text = record.sql_diag_message_text.as_bytes();
                 let text = String::from_utf8_lossy(&text[..text.len().min(1023)]).into_owned();
-                format!("{}: {}", record.sql_diag_sqlstate, text)
+                format!("{}: {}", record.sql_diag_sqlstate.code(), text)
             }
             None => "N/A".to_owned(),
         };

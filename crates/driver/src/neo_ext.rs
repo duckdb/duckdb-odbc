@@ -19,11 +19,7 @@ use crate::common::OdbcResult;
 
 /// The statements of `query`, parsed before any of them runs.
 pub(crate) fn parse(conn: &Connection, query: &str) -> OdbcResult<Vec<Statement<'static>>> {
-    let mut statements = Vec::new();
-    for statement in conn.parse(query)? {
-        statements.push(statement?);
-    }
-    Ok(statements)
+    Ok(conn.parse(query)?.collect::<Result<_, _>>()?)
 }
 
 /// `statement` prepared for repeated execution on `conn`, kept in the statement handle.

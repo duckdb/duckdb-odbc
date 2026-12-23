@@ -9,9 +9,7 @@ use duckdb_odbc_tests::*;
 #[track_caller]
 fn check_catalog_fetch(ret: SQLRETURN, hstmt: SQLHSTMT) {
     if ret == SQL_SUCCESS_WITH_INFO {
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "07006");
         assert!(message.contains("Invalid Input Error"), "{message}");
     } else {
@@ -19,11 +17,36 @@ fn check_catalog_fetch(ret: SQLRETURN, hstmt: SQLHSTMT) {
     }
 }
 
+// A column name and SQL type, as expected from a result set.
+struct MetadataData {
+    col_name: String,
+    col_type: SQLSMALLINT,
+}
+
 fn metadata(col_name: &str, col_type: SQLSMALLINT) -> MetadataData {
     MetadataData {
         col_name: col_name.to_string(),
         col_type,
     }
+}
+
+#[track_caller]
+fn check_result_column(
+    hstmt: SQLHSTMT,
+    col_num: SQLUSMALLINT,
+    entry: &MetadataData,
+    types_map: &BTreeMap<SQLSMALLINT, SQLULEN>,
+) {
+    metadata_check(
+        hstmt,
+        col_num,
+        &entry.col_name,
+        entry.col_name.len() as SQLSMALLINT,
+        entry.col_type,
+        types_map[&entry.col_type],
+        0,
+        SQL_NULLABLE_UNKNOWN,
+    );
 }
 
 fn test_get_type_info(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>) {
@@ -71,16 +94,7 @@ fn test_get_type_info(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN
 
     for (i, (entry, expected_value)) in expected_data.iter().enumerate().take(col_count as usize) {
         let col_num = (i + 1) as SQLUSMALLINT;
-        metadata_check(
-            hstmt,
-            col_num,
-            &entry.col_name,
-            entry.col_name.len() as SQLSMALLINT,
-            entry.col_type,
-            types_map[&entry.col_type],
-            0,
-            SQL_NULLABLE_UNKNOWN,
-        );
+        check_result_column(hstmt, col_num, entry, types_map);
         data_check(hstmt, col_num, expected_value);
     }
 
@@ -201,16 +215,7 @@ fn test_sql_tables(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>) 
         .enumerate()
         .take(col_count as usize)
     {
-        metadata_check(
-            hstmt,
-            (i + 1) as SQLUSMALLINT,
-            &entry.col_name,
-            entry.col_name.len() as SQLSMALLINT,
-            entry.col_type,
-            types_map[&entry.col_type],
-            0,
-            SQL_NULLABLE_UNKNOWN,
-        );
+        check_result_column(hstmt, (i + 1) as SQLUSMALLINT, entry, types_map);
     }
 
     let mut fetch_count = 0;
@@ -357,20 +362,6 @@ fn test_sql_tables_system_table(hstmt: SQLHSTMT) {
 }
 
 #[track_caller]
-fn exec_sql_wide(hstmt: SQLHSTMT, msg: &str, query: &str) {
-    unsafe {
-        execute_and_check!(
-            msg,
-            hstmt,
-            SQLExecDirectW,
-            hstmt,
-            convert_to_sqlwchar_nts(query).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
-}
-
-#[track_caller]
 fn fetch_and_check_wide(hstmt: SQLHSTMT, expected: &[(SQLUSMALLINT, &str)]) {
     unsafe {
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -382,25 +373,13 @@ fn fetch_and_check_wide(hstmt: SQLHSTMT, expected: &[(SQLUSMALLINT, &str)]) {
 
 fn test_sql_tables_catalog(hstmt: SQLHSTMT) {
     // Prepare 2 catalogs with tables
-    exec_sql_wide(hstmt, "SQLExecDirectW", "CREATE TABLE tab0(col1 INT)");
-    exec_sql_wide(hstmt, "SQLExecDirectW", "ATTACH ':memory:' as mem1db");
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW",
-        "CREATE TABLE mem1db.tab1(col1 INT)",
-    );
-    exec_sql_wide(hstmt, "SQLExecDirectW", "ATTACH ':memory:' as mem2db");
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW",
-        "CREATE TABLE mem2db.tab2(col2 INT)",
-    );
+    exec_sql_wide(hstmt, "CREATE TABLE tab0(col1 INT)");
+    exec_sql_wide(hstmt, "ATTACH ':memory:' as mem1db");
+    exec_sql_wide(hstmt, "CREATE TABLE mem1db.tab1(col1 INT)");
+    exec_sql_wide(hstmt, "ATTACH ':memory:' as mem2db");
+    exec_sql_wide(hstmt, "CREATE TABLE mem2db.tab2(col2 INT)");
     // Mimic DuckLate catalog that has '__ducklake_metadata_<db_name>' naming
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW",
-        "ATTACH ':memory:' as __ducklake_metadata_foo",
-    );
+    exec_sql_wide(hstmt, "ATTACH ':memory:' as __ducklake_metadata_foo");
 
     unsafe {
         // List catalogs without passing the length
@@ -481,10 +460,10 @@ fn test_sql_tables_catalog(hstmt: SQLHSTMT) {
     }
 
     // Clean up
-    exec_sql_wide(hstmt, "SQLExecDirectW", "DETACH __ducklake_metadata_foo");
-    exec_sql_wide(hstmt, "SQLExecDirectW", "DETACH mem2db");
-    exec_sql_wide(hstmt, "SQLExecDirectW", "DETACH mem1db");
-    exec_sql_wide(hstmt, "SQLExecDirectW", "DROP TABLE tab0");
+    exec_sql_wide(hstmt, "DETACH __ducklake_metadata_foo");
+    exec_sql_wide(hstmt, "DETACH mem2db");
+    exec_sql_wide(hstmt, "DETACH mem1db");
+    exec_sql_wide(hstmt, "DROP TABLE tab0");
 }
 
 fn test_sql_tables_types(hstmt: SQLHSTMT) {
@@ -511,7 +490,7 @@ fn test_sql_tables_types(hstmt: SQLHSTMT) {
 
 fn test_sql_tables_unicode(hstmt: SQLHSTMT) {
     let query = "CREATE TABLE tab_unicode_🦆 (col_🦆 INT)";
-    exec_sql_wide(hstmt, "SQLExecDirectW (CREATE TABLE)", query);
+    exec_sql_wide(hstmt, query);
     unsafe {
         execute_and_check!(
             "SQLTablesW",
@@ -530,11 +509,7 @@ fn test_sql_tables_unicode(hstmt: SQLHSTMT) {
         fetch_and_check_wide(hstmt, &[(3, "tab_unicode_🦆")]);
         assert_eq!(SQLFetch(hstmt), SQL_NO_DATA);
     }
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW (DROP TABLE)",
-        "DROP TABLE tab_unicode_🦆",
-    );
+    exec_sql_wide(hstmt, "DROP TABLE tab_unicode_🦆");
 }
 
 fn test_sql_columns(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>) {
@@ -605,16 +580,7 @@ fn test_sql_columns(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>)
         .enumerate()
         .take(col_count as usize)
     {
-        metadata_check(
-            hstmt,
-            (i + 1) as SQLUSMALLINT,
-            &entry.col_name,
-            entry.col_name.len() as SQLSMALLINT,
-            entry.col_type,
-            types_map[&entry.col_type],
-            0,
-            SQL_NULLABLE_UNKNOWN,
-        );
+        check_result_column(hstmt, (i + 1) as SQLUSMALLINT, entry, types_map);
     }
 
     let expected_data = [
@@ -650,7 +616,7 @@ fn test_sql_columns(hstmt: SQLHSTMT, types_map: &BTreeMap<SQLSMALLINT, SQLULEN>)
 
 fn test_sql_columns_unicode(hstmt: SQLHSTMT) {
     let query = "CREATE TABLE tab_unicode_🦆 (col_🦆 INT)";
-    exec_sql_wide(hstmt, "SQLExecDirectW (CREATE TABLE)", query);
+    exec_sql_wide(hstmt, query);
     unsafe {
         execute_and_check!(
             "SQLTablesW",
@@ -683,45 +649,22 @@ fn test_sql_columns_unicode(hstmt: SQLHSTMT) {
         fetch_and_check_wide(hstmt, &[(3, "tab_unicode_🦆"), (4, "col_🦆")]);
         assert_eq!(SQLFetch(hstmt), SQL_NO_DATA);
     }
-    exec_sql_wide(
-        hstmt,
-        "SQLExecDirectW (DROP TABLE)",
-        "DROP TABLE tab_unicode_🦆",
-    );
+    exec_sql_wide(hstmt, "DROP TABLE tab_unicode_🦆");
 }
 
 #[test]
 fn test_catalog_functions_sqlgettypeinfo_sqltables_sqlcolumns_sqlgetinfo() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let types_map = initialize_type_column_size_map();
 
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
+    let hstmt = alloc_statement(dbc);
+    // Initializes the database with dummy data
+    initialize_database(hstmt);
 
-        // Initializes the database with dummy data
-        initialize_database(hstmt);
-
-        // Drop the test table if it exists
-        execute_and_check!(
-            "SQLExecDirect (DROP TABLE)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("DROP TABLE IF EXISTS test_table").as_mut_ptr(),
-            SQL_NTS
-        );
-    }
+    // Drop the test table if it exists
+    exec_sql(hstmt, "DROP TABLE IF EXISTS test_table");
 
     // Check for SQLGetTypeInfo
     test_get_type_info(hstmt, &types_map);
@@ -788,15 +731,7 @@ fn test_catalog_functions_sqlgettypeinfo_sqltables_sqlcolumns_sqlgetinfo() {
         // required by MS Access
         assert_eq!(2, oac_val_len);
 
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     // Disconnect from the database
@@ -812,15 +747,7 @@ fn check_columns_data_types(
 ) {
     for &sql_type in sql_types {
         let ret = unsafe { SQLFetch(hstmt) };
-        if ret == SQL_SUCCESS_WITH_INFO {
-            let mut state = String::new();
-            let mut message = String::new();
-            access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
-            assert_eq!(state, "07006");
-            assert!(message.contains("Invalid Input Error"), "{message}");
-        } else {
-            odbc_check(ret, "SQLFetch", null_mut());
-        }
+        check_catalog_fetch(ret, hstmt);
 
         unsafe {
             assert_eq!(data_type.read(), sql_type as SQLINTEGER);
@@ -829,29 +756,7 @@ fn check_columns_data_types(
     }
 }
 
-// SQLColumns DATA_TYPE and SQL_DATA_TYPE should return SQL types and should be the same as the column type in
-// SQLDescribeCol
-#[test]
-fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
-    // Connect to the database using SQLConnect
-    let (env, dbc) = connect_to_database();
-
-    let sql_types = [
-        SQL_VARCHAR,
-        SQL_SMALLINT,
-        SQL_INTEGER,
-        SQL_FLOAT,
-        SQL_DOUBLE,
-        SQL_BIT,
-        SQL_TINYINT,
-        SQL_BIGINT,
-        SQL_VARBINARY,
-        SQL_TYPE_DATE,
-        SQL_TYPE_TIME,
-    ];
-
+fn create_table_query(sql_types: &[SQLSMALLINT]) -> String {
     let mut query = String::from("CREATE TABLE test_table (");
     for (i, sql_type) in sql_types.iter().enumerate() {
         query += &format!("c{i} ");
@@ -871,6 +776,64 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         };
         query += if i == sql_types.len() - 1 { ")" } else { ", " };
     }
+    query
+}
+
+// DATA_TYPE and SQL_DATA_TYPE of SQLColumns' result into the caller's buffers, which stay bound.
+unsafe fn bind_type_columns(
+    hstmt: SQLHSTMT,
+    data_type: *mut SQLINTEGER,
+    sql_data_type: *mut SQLINTEGER,
+    len_or_ind_ptr: *mut SQLLEN,
+) {
+    unsafe {
+        execute_and_check!(
+            "SQLBindCol",
+            hstmt,
+            SQLBindCol,
+            hstmt,
+            5,
+            SQL_INTEGER,
+            data_type.cast(),
+            size_of::<SQLINTEGER>() as SQLLEN,
+            len_or_ind_ptr
+        );
+        execute_and_check!(
+            "SQLBindCol",
+            hstmt,
+            SQLBindCol,
+            hstmt,
+            14,
+            SQL_INTEGER,
+            sql_data_type.cast(),
+            size_of::<SQLINTEGER>() as SQLLEN,
+            len_or_ind_ptr
+        );
+    }
+}
+
+// SQLColumns DATA_TYPE and SQL_DATA_TYPE should return SQL types and should be the same as the column type in
+// SQLDescribeCol
+#[test]
+fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
+    // Connect to the database using SQLConnect
+    let (env, dbc) = connect_to_database();
+
+    let sql_types = [
+        SQL_VARCHAR,
+        SQL_SMALLINT,
+        SQL_INTEGER,
+        SQL_FLOAT,
+        SQL_DOUBLE,
+        SQL_BIT,
+        SQL_TINYINT,
+        SQL_BIGINT,
+        SQL_VARBINARY,
+        SQL_TYPE_DATE,
+        SQL_TYPE_TIME,
+    ];
+
+    let query = create_table_query(&sql_types);
 
     // The bound columns stay bound until the statement is freed, so the buffers live until then.
     let mut sql_data_type: SQLINTEGER = 0;
@@ -880,39 +843,16 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
     let mut data_type_w: SQLINTEGER = 0;
     let mut len_or_ind_ptr_w: SQLLEN = 0;
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Create a table with different SQL types
-        execute_and_check!(
-            "SQLExecDirect (CREATE TABLE)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(&query).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, &query);
 
         // Insert data into the table
-        execute_and_check!(
-            "SQLExecDirect (INSERT INTO)",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "INSERT INTO test_table VALUES ('a', 1, 2, 3.14, 3.14159, true, 1, 10000000000, 'blob', \
-                 '2021-01-01', '12:00:00')"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "INSERT INTO test_table VALUES ('a', 1, 2, 3.14, 3.14159, true, 1, 10000000000, 'blob', \
+                 '2021-01-01', '12:00:00')",
         );
 
         // Call SQLColumns to get the columns of the test_table
@@ -932,27 +872,11 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         );
 
         // Retrieve SQL_DATA_TYPE and DATA_TYPE for each column
-        execute_and_check!(
-            "SQLBindCol",
+        bind_type_columns(
             hstmt,
-            SQLBindCol,
-            hstmt,
-            5,
-            SQL_INTEGER,
-            (&raw mut data_type).cast(),
-            size_of_val(&data_type) as SQLLEN,
-            &mut len_or_ind_ptr
-        );
-        execute_and_check!(
-            "SQLBindCol",
-            hstmt,
-            SQLBindCol,
-            hstmt,
-            14,
-            SQL_INTEGER,
-            (&raw mut sql_data_type).cast(),
-            size_of_val(&sql_data_type) as SQLLEN,
-            &mut len_or_ind_ptr
+            &raw mut data_type,
+            &raw mut sql_data_type,
+            &raw mut len_or_ind_ptr,
         );
 
         // Fetch the results
@@ -980,27 +904,11 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         );
 
         // Retrieve SQL_DATA_TYPE and DATA_TYPE for each column
-        execute_and_check!(
-            "SQLBindCol",
+        bind_type_columns(
             hstmt,
-            SQLBindCol,
-            hstmt,
-            5,
-            SQL_INTEGER,
-            (&raw mut data_type_w).cast(),
-            size_of_val(&data_type_w) as SQLLEN,
-            &mut len_or_ind_ptr_w
-        );
-        execute_and_check!(
-            "SQLBindCol",
-            hstmt,
-            SQLBindCol,
-            hstmt,
-            14,
-            SQL_INTEGER,
-            (&raw mut sql_data_type_w).cast(),
-            size_of_val(&sql_data_type_w) as SQLLEN,
-            &mut len_or_ind_ptr_w
+            &raw mut data_type_w,
+            &raw mut sql_data_type_w,
+            &raw mut len_or_ind_ptr_w,
         );
 
         // Fetch the results
@@ -1013,14 +921,7 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
 
         // Use SQLDescribeCol to assert that the data type is the same for each column
         // Select * from the table
-        execute_and_check!(
-            "SQLExecDirect (SELECT *)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT * FROM test_table").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT * FROM test_table");
 
         // Fetch the results
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
@@ -1041,17 +942,7 @@ fn test_sqlcolumns_data_type_and_sql_data_type_and_compare_to_sqldescribecol() {
         );
     }
 
-    unsafe {
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
 
     // Disconnect from the database
     disconnect_from_database(env, dbc);

@@ -25,36 +25,19 @@ struct TemporalDescribeColTest {
 
 #[test]
 fn test_sqlcolattribute_with_time_timestamp_precision() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Test various TIME/TIMESTAMP types with different precisions
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT \
+            "SELECT \
                  '12:34:56'::TIME AS time_us, \
                  '2023-01-01 12:34:56'::TIMESTAMP AS timestamp_us, \
                  '2023-01-01 12:34:56.123'::timestamp_ms AS timestamp_ms, \
                  '2023-01-01 12:34:56'::timestamp_s AS timestamp_s, \
-                 '2023-01-01'::DATE AS date_col"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+                 '2023-01-01'::DATE AS date_col",
         );
 
         let mut num_cols: SQLSMALLINT = 0;
@@ -190,14 +173,7 @@ fn test_sqlcolattribute_with_time_timestamp_precision() {
             assert_eq!(display_size, test.expected_display_size);
         }
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -205,34 +181,17 @@ fn test_sqlcolattribute_with_time_timestamp_precision() {
 
 #[test]
 fn test_sqldescribecol_with_time_timestamp_precision() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
+        exec_sql(
             hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT \
+            "SELECT \
                  '12:34:56'::TIME AS time_us, \
                  '2023-01-01 12:34:56'::TIMESTAMP AS timestamp_us, \
                  '2023-01-01 12:34:56.123'::timestamp_ms AS timestamp_ms, \
-                 '2023-01-01 12:34:56'::timestamp_s AS timestamp_s"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+                 '2023-01-01 12:34:56'::timestamp_s AS timestamp_s",
         );
 
         let mut num_cols: SQLSMALLINT = 0;
@@ -307,14 +266,7 @@ fn test_sqldescribecol_with_time_timestamp_precision() {
             assert_eq!(nullable, SQL_NULLABLE_UNKNOWN);
         }
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

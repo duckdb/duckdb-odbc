@@ -1,6 +1,6 @@
 use odbc_defs::*;
 
-use crate::common::{OdbcError, OdbcResult};
+use crate::common::{OdbcError, OdbcResult, string_util};
 use crate::diagnostic::SqlState;
 use crate::entry::guarded_on;
 use crate::handle_functions::{convert_hstmt, try_handle};
@@ -36,7 +36,8 @@ fn collapse_empty_list_entries(s: &str) -> String {
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
         if c == ',' {
-            let after_space = rest[1..].trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+            let after_space = rest[1..]
+                .trim_start_matches(|c: char| c.is_ascii() && string_util::is_space(c as u8));
             if let Some(after_comma) = after_space.strip_prefix(',') {
                 result.push(',');
                 rest = after_comma;
@@ -71,6 +72,60 @@ fn refuse_query_text(hstmt: &mut OdbcHandleStmt, error: OdbcError) -> SQLRETURN 
     )
 }
 
+unsafe fn text_arguments(arguments: [(*const SQLCHAR, SQLSMALLINT); 4]) -> OdbcResult<[String; 4]> {
+    let mut texts: [String; 4] = Default::default();
+    for (text, (ptr, len)) in texts.iter_mut().zip(arguments) {
+        // SAFETY: the application passes strings of the lengths, or terminated.
+        *text = unsafe { convert_sqlchar_to_string(ptr, SQLINTEGER::from(len)) }?;
+    }
+    Ok(texts)
+}
+
+// The catalogs: all columns but TABLE_CAT are NULL.
+const CATALOGS_QUERY: &str = r#"
+SELECT DISTINCT
+	CAST(catalog_name AS VARCHAR) AS "TABLE_CAT",
+	CAST(NULL         AS VARCHAR) AS "TABLE_SCHEM",
+	CAST(NULL         AS VARCHAR) AS "TABLE_NAME",
+	CAST(NULL         AS VARCHAR) AS "TABLE_TYPE",
+	CAST(NULL         AS VARCHAR) AS "REMARKS"
+FROM information_schema.schemata
+WHERE catalog_name NOT IN (
+	'system',
+	'temp')
+AND catalog_name NOT LIKE '__ducklake_%'
+ORDER BY "TABLE_CAT"
+"#;
+
+// The schemas: all columns but TABLE_SCHEM are NULL.
+const SCHEMAS_QUERY: &str = r#"
+SELECT
+	CAST(NULL        AS VARCHAR) AS "TABLE_CAT",
+	CAST(schema_name AS VARCHAR) AS "TABLE_SCHEM",
+	CAST(NULL        AS VARCHAR) AS "TABLE_NAME",
+	CAST(NULL        AS VARCHAR) AS "TABLE_TYPE",
+	CAST(NULL        AS VARCHAR) AS "REMARKS"
+FROM information_schema.schemata
+WHERE catalog_name NOT IN (
+	'system',
+	'temp')
+AND catalog_name NOT LIKE '__ducklake_%'
+ORDER BY "TABLE_SCHEM"
+"#;
+
+// The table types: all columns but TABLE_TYPE are NULL.
+const TABLE_TYPES_QUERY: &str = r#"
+SELECT
+	CAST(NULL AS VARCHAR) AS "TABLE_CAT",
+	CAST(NULL AS VARCHAR) AS "TABLE_SCHEM",
+	CAST(NULL AS VARCHAR) AS "TABLE_NAME",
+	UNNEST([
+		CAST('TABLE' AS VARCHAR),
+		CAST('VIEW'  AS VARCHAR)
+	]) AS "TABLE_TYPE",
+	CAST(NULL AS VARCHAR) AS "REMARKS"
+"#;
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn tables_internal(
     statement_handle: SQLHSTMT,
@@ -88,14 +143,12 @@ unsafe fn tables_internal(
         let hstmt = try_handle!(convert_hstmt(statement_handle));
         let metadata_id = hstmt.dbc().metadata_id();
 
-        let arguments = (|| -> OdbcResult<[String; 4]> {
-            Ok([
-                convert_sqlchar_to_string(catalog_name, SQLINTEGER::from(name_length1))?,
-                convert_sqlchar_to_string(schema_name, SQLINTEGER::from(name_length2))?,
-                convert_sqlchar_to_string(table_name, SQLINTEGER::from(name_length3))?,
-                convert_sqlchar_to_string(table_type, SQLINTEGER::from(name_length4))?,
-            ])
-        })();
+        let arguments = text_arguments([
+            (catalog_name, name_length1),
+            (schema_name, name_length2),
+            (table_name, name_length3),
+            (table_type, name_length4),
+        ]);
         let [catalog_n, schema_n, table_n, table_tp] = match arguments {
             Ok(arguments) => arguments,
             Err(error) => return refuse_query_text(hstmt, error),
@@ -111,61 +164,19 @@ unsafe fn tables_internal(
             && table_n.is_empty()
             && table_tp.is_empty()
         {
-            // the catalogs: all columns but TABLE_CAT are NULL
-            r#"
-SELECT DISTINCT
-	CAST(catalog_name AS VARCHAR) AS "TABLE_CAT",
-	CAST(NULL         AS VARCHAR) AS "TABLE_SCHEM",
-	CAST(NULL         AS VARCHAR) AS "TABLE_NAME",
-	CAST(NULL         AS VARCHAR) AS "TABLE_TYPE",
-	CAST(NULL         AS VARCHAR) AS "REMARKS"
-FROM information_schema.schemata
-WHERE catalog_name NOT IN (
-	'system',
-	'temp')
-AND catalog_name NOT LIKE '__ducklake_%'
-ORDER BY "TABLE_CAT"
-"#
-            .to_owned()
+            CATALOGS_QUERY.to_owned()
         } else if schema_n == SQL_ALL_SCHEMAS
             && catalog_n.is_empty()
             && table_n.is_empty()
             && table_tp.is_empty()
         {
-            // the schemas: all columns but TABLE_SCHEM are NULL
-            r#"
-SELECT
-	CAST(NULL        AS VARCHAR) AS "TABLE_CAT",
-	CAST(schema_name AS VARCHAR) AS "TABLE_SCHEM",
-	CAST(NULL        AS VARCHAR) AS "TABLE_NAME",
-	CAST(NULL        AS VARCHAR) AS "TABLE_TYPE",
-	CAST(NULL        AS VARCHAR) AS "REMARKS"
-FROM information_schema.schemata
-WHERE catalog_name NOT IN (
-	'system',
-	'temp')
-AND catalog_name NOT LIKE '__ducklake_%'
-ORDER BY "TABLE_SCHEM"
-"#
-            .to_owned()
+            SCHEMAS_QUERY.to_owned()
         } else if table_tp == SQL_ALL_TABLE_TYPES
             && catalog_n.is_empty()
             && schema_n.is_empty()
             && table_n.is_empty()
         {
-            // the table types: all columns but TABLE_TYPE are NULL
-            r#"
-SELECT
-	CAST(NULL AS VARCHAR) AS "TABLE_CAT",
-	CAST(NULL AS VARCHAR) AS "TABLE_SCHEM",
-	CAST(NULL AS VARCHAR) AS "TABLE_NAME",
-	UNNEST([
-		CAST('TABLE' AS VARCHAR),
-		CAST('VIEW'  AS VARCHAR)
-	]) AS "TABLE_TYPE",
-	CAST(NULL AS VARCHAR) AS "REMARKS"
-"#
-            .to_owned()
+            TABLE_TYPES_QUERY.to_owned()
         } else {
             get_query_duckdb_tables(
                 &catalog_filter,
@@ -260,14 +271,12 @@ unsafe fn columns_internal(
         let hstmt = try_handle!(convert_hstmt(statement_handle));
         let metadata_id = hstmt.dbc().metadata_id();
 
-        let arguments = (|| -> OdbcResult<[String; 4]> {
-            Ok([
-                convert_sqlchar_to_string(catalog_name, SQLINTEGER::from(name_length1))?,
-                convert_sqlchar_to_string(schema_name, SQLINTEGER::from(name_length2))?,
-                convert_sqlchar_to_string(table_name, SQLINTEGER::from(name_length3))?,
-                convert_sqlchar_to_string(column_name, SQLINTEGER::from(name_length4))?,
-            ])
-        })();
+        let arguments = text_arguments([
+            (catalog_name, name_length1),
+            (schema_name, name_length2),
+            (table_name, name_length3),
+            (column_name, name_length4),
+        ]);
         let [catalog_n, schema_n, table_n, column_n] = match arguments {
             Ok(arguments) => arguments,
             Err(error) => return refuse_query_text(hstmt, error),

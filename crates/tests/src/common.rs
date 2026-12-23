@@ -19,13 +19,6 @@ use crate::driver::*;
 use crate::serial::{SerialGuard, serial};
 use crate::temp_directory::process_scratch_dir;
 
-/// A column name and SQL type, as expected from a result set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MetadataData {
-    pub col_name: String,
-    pub col_type: SQLSMALLINT,
-}
-
 /// Asserts that `ret` is `SQL_SUCCESS` or `SQL_SUCCESS_WITH_INFO`, printing `msg` and the return code otherwise.
 /// On `SQL_ERROR` with a non-null `hstmt`, also prints the statement's diagnostics.
 #[track_caller]
@@ -39,9 +32,7 @@ pub fn odbc_check(ret: SQLRETURN, msg: &str, hstmt: SQLHANDLE) {
         _ => eprintln!("{msg}: Unexpected return value"),
     }
     if ret == SQL_ERROR && !hstmt.is_null() {
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (_, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         println!("{message}");
     }
     assert!(SQL_SUCCEEDED(ret), "{msg}: return code {ret}");
@@ -64,77 +55,88 @@ macro_rules! execute_and_check {
 /// never returns `SQL_NO_DATA`, so the diagnostic readers fail there instead of looping forever.
 const MAX_DIAG_RECORDS: SQLSMALLINT = 1000;
 
-/// Reads every diagnostic record of `handle` with `SQLGetDiagRec`: `state` becomes the SQLSTATE of the last
-/// record and each message is appended to `message`.
+/// Reads every diagnostic record of `handle` with `SQLGetDiagRec`: the SQLSTATE of the last record and the messages
+/// of all records, appended.
 #[track_caller]
-pub fn access_diagnostic(
-    state: &mut String,
-    message: &mut String,
-    handle: SQLHANDLE,
-    handle_type: SQLSMALLINT,
-) {
-    let mut sqlstate = [0 as SQLCHAR; 6];
-    let mut native_error: SQLINTEGER = 0;
-    let mut text_length: SQLSMALLINT = 0;
-    let mut rec_num: SQLSMALLINT = 0;
-    let mut ret = SQL_SUCCESS;
-
-    while SQL_SUCCEEDED(ret) {
-        assert!(
-            rec_num < MAX_DIAG_RECORDS,
-            "SQLGetDiagRec returned a record for every record number up to {MAX_DIAG_RECORDS}"
-        );
-        rec_num += 1;
-        let mut message_text = vec![0 as SQLCHAR; 256];
-        ret = unsafe {
-            SQLGetDiagRec(
-                handle_type,
-                handle,
-                rec_num,
-                sqlstate.as_mut_ptr(),
-                &mut native_error,
-                message_text.as_mut_ptr(),
-                message_text.len() as SQLSMALLINT,
-                &mut text_length,
-            )
-        };
-        // The message was truncated: fetch the record again with a buffer that fits it.
-        if ret == SQL_SUCCESS_WITH_INFO && text_length as usize >= message_text.len() {
-            message_text.resize(text_length as usize + 1, 0);
-            ret = unsafe {
+pub fn access_diagnostic(handle: SQLHANDLE, handle_type: SQLSMALLINT) -> (String, String) {
+    let mut state = String::new();
+    let mut message = String::new();
+    let get_record =
+        |rec_num, sqlstate: &mut [SQLCHAR], text: &mut [SQLCHAR], text_length: &mut SQLSMALLINT| {
+            let mut native_error: SQLINTEGER = 0;
+            unsafe {
                 SQLGetDiagRec(
                     handle_type,
                     handle,
                     rec_num,
                     sqlstate.as_mut_ptr(),
                     &mut native_error,
-                    message_text.as_mut_ptr(),
-                    message_text.len() as SQLSMALLINT,
-                    &mut text_length,
+                    text.as_mut_ptr(),
+                    text.len() as SQLSMALLINT,
+                    text_length,
                 )
-            };
-        }
-        if SQL_SUCCEEDED(ret) {
-            *state = convert_to_string(&sqlstate);
-            message.push_str(&convert_to_string(&message_text));
-        }
-    }
-
+            }
+        };
+    let ret = read_diag_records(
+        "SQLGetDiagRec",
+        get_record,
+        |record_state, record_message| {
+            state = record_state;
+            message.push_str(&record_message);
+        },
+    );
     if ret != SQL_NO_DATA {
         odbc_check(ret, "SQLGetDiagRec", handle);
     }
+    (state, message)
 }
 
-/// Like [`access_diagnostic`] with `SQLGetDiagRecW`, except that `message` becomes the last record's message.
+/// Like [`access_diagnostic`] with `SQLGetDiagRecW`, except that the message is the last record's message.
 #[track_caller]
-pub fn access_diagnostic_wide(
-    state: &mut String,
-    message: &mut String,
-    handle: SQLHANDLE,
-    handle_type: SQLSMALLINT,
-) {
-    let mut sqlstate = [0 as SQLWCHAR; 6];
-    let mut native_error: SQLINTEGER = 0;
+pub fn access_diagnostic_wide(handle: SQLHANDLE, handle_type: SQLSMALLINT) -> (String, String) {
+    let mut state = String::new();
+    let mut message = String::new();
+    let get_record = |rec_num,
+                      sqlstate: &mut [SQLWCHAR],
+                      text: &mut [SQLWCHAR],
+                      text_length: &mut SQLSMALLINT| {
+        let mut native_error: SQLINTEGER = 0;
+        unsafe {
+            SQLGetDiagRecW(
+                handle_type,
+                handle,
+                rec_num,
+                sqlstate.as_mut_ptr(),
+                &mut native_error,
+                text.as_mut_ptr(),
+                text.len() as SQLSMALLINT,
+                text_length,
+            )
+        }
+    };
+    let ret = read_diag_records(
+        "SQLGetDiagRecW",
+        get_record,
+        |record_state, record_message| {
+            state = record_state;
+            message = record_message;
+        },
+    );
+    if ret != SQL_NO_DATA {
+        odbc_check(ret, "SQLGetDiagRecW", null_mut());
+    }
+    (state, message)
+}
+
+// Calls `get_record(rec_num, sqlstate, message_text, text_length)` for record 1, 2, ... while it succeeds, passing the
+// SQLSTATE and message of each record to `on_record`; returns the code that ended the loop.
+#[track_caller]
+fn read_diag_records<C: OdbcChar>(
+    function: &str,
+    mut get_record: impl FnMut(SQLSMALLINT, &mut [C], &mut [C], &mut SQLSMALLINT) -> SQLRETURN,
+    mut on_record: impl FnMut(String, String),
+) -> SQLRETURN {
+    let mut sqlstate = [C::default(); 6];
     let mut text_length: SQLSMALLINT = 0;
     let mut rec_num: SQLSMALLINT = 0;
     let mut ret = SQL_SUCCESS;
@@ -142,47 +144,24 @@ pub fn access_diagnostic_wide(
     while SQL_SUCCEEDED(ret) {
         assert!(
             rec_num < MAX_DIAG_RECORDS,
-            "SQLGetDiagRecW returned a record for every record number up to {MAX_DIAG_RECORDS}"
+            "{function} returned a record for every record number up to {MAX_DIAG_RECORDS}"
         );
         rec_num += 1;
-        let mut message_text = vec![0 as SQLWCHAR; 256];
-        ret = unsafe {
-            SQLGetDiagRecW(
-                handle_type,
-                handle,
-                rec_num,
-                sqlstate.as_mut_ptr(),
-                &mut native_error,
-                message_text.as_mut_ptr(),
-                message_text.len() as SQLSMALLINT,
-                &mut text_length,
-            )
-        };
+        let mut message_text = vec![C::default(); 256];
+        ret = get_record(rec_num, &mut sqlstate, &mut message_text, &mut text_length);
         // The message was truncated: fetch the record again with a buffer that fits it.
         if ret == SQL_SUCCESS_WITH_INFO && text_length as usize >= message_text.len() {
-            message_text.resize(text_length as usize + 1, 0);
-            ret = unsafe {
-                SQLGetDiagRecW(
-                    handle_type,
-                    handle,
-                    rec_num,
-                    sqlstate.as_mut_ptr(),
-                    &mut native_error,
-                    message_text.as_mut_ptr(),
-                    message_text.len() as SQLSMALLINT,
-                    &mut text_length,
-                )
-            };
+            message_text.resize(text_length as usize + 1, C::default());
+            ret = get_record(rec_num, &mut sqlstate, &mut message_text, &mut text_length);
         }
         if SQL_SUCCEEDED(ret) {
-            *state = convert_to_string(&sqlstate);
-            *message = convert_to_string(&message_text);
+            on_record(
+                convert_to_string(&sqlstate),
+                convert_to_string(&message_text),
+            );
         }
     }
-
-    if ret != SQL_NO_DATA {
-        odbc_check(ret, "SQLGetDiagRecW", null_mut());
-    }
+    ret
 }
 
 /// Gets column `col_num` of the current row as `SQL_C_CHAR` (256-byte buffer) and asserts it equals
@@ -401,8 +380,9 @@ pub fn connect_to_database() -> (SQLHANDLE, SQLHANDLE) {
     (env, dbc)
 }
 
+/// Allocates an environment (ODBC 3) and a connection, without connecting. Returns `(env, dbc)`.
 #[track_caller]
-fn allocate_connection() -> (SQLHANDLE, SQLHANDLE) {
+pub fn allocate_connection() -> (SQLHANDLE, SQLHANDLE) {
     let mut env: SQLHANDLE = null_mut();
     let mut dbc: SQLHANDLE = null_mut();
     unsafe {
@@ -468,87 +448,178 @@ pub fn exec_sql(hstmt: SQLHSTMT, query: &str) {
     }
 }
 
+/// Runs `query` with `SQLExecDirectW` and checks it succeeds.
+#[track_caller]
+pub fn exec_sql_wide(hstmt: SQLHSTMT, query: &str) {
+    unsafe {
+        execute_and_check!(
+            format!("SQLExecDirectW ({query})"),
+            hstmt,
+            SQLExecDirectW,
+            hstmt,
+            convert_to_sqlwchar_nts(query).as_mut_ptr(),
+            SQL_NTS
+        );
+    }
+}
+
+/// Runs `query`, fetches its first row and asserts that its first column is `expected` (see [`data_check`]).
+#[track_caller]
+pub fn check_query_value(hstmt: SQLHSTMT, query: &str, expected: &str) {
+    exec_sql(hstmt, query);
+    unsafe {
+        execute_and_check!(format!("SQLFetch ({query})"), hstmt, SQLFetch, hstmt);
+    }
+    data_check(hstmt, 1, expected);
+}
+
+/// Prepares `query` with `SQLPrepare` and checks it succeeds.
+#[track_caller]
+pub fn prepare(hstmt: SQLHSTMT, query: &str) {
+    unsafe {
+        execute_and_check!(
+            format!("SQLPrepare ({query})"),
+            hstmt,
+            SQLPrepare,
+            hstmt,
+            convert_to_sqlchar(query).as_mut_ptr(),
+            SQL_NTS
+        );
+    }
+}
+
+/// Allocates a statement on `dbc` and checks it succeeds.
+#[track_caller]
+pub fn alloc_statement(dbc: SQLHDBC) -> SQLHSTMT {
+    let mut hstmt: SQLHSTMT = null_mut();
+    unsafe {
+        execute_and_check!(
+            "SQLAllocHandle (HSTMT)",
+            hstmt,
+            SQLAllocHandle,
+            SQL_HANDLE_STMT,
+            dbc,
+            &mut hstmt
+        );
+    }
+    hstmt
+}
+
+/// Closes the cursor of `hstmt` (`SQLFreeStmt` with `SQL_CLOSE`) and checks it succeeds.
+#[track_caller]
+pub fn close_cursor(hstmt: SQLHSTMT) {
+    unsafe {
+        execute_and_check!(
+            "SQLFreeStmt (SQL_CLOSE)",
+            hstmt,
+            SQLFreeStmt,
+            hstmt,
+            SQL_CLOSE
+        );
+    }
+}
+
+/// Frees `hstmt` with `SQLFreeHandle`, without closing its cursor first, and checks it succeeds.
+#[track_caller]
+pub fn free_statement(hstmt: SQLHSTMT) {
+    unsafe {
+        execute_and_check!(
+            "SQLFreeHandle (HSTMT)",
+            hstmt,
+            SQLFreeHandle,
+            SQL_HANDLE_STMT,
+            hstmt
+        );
+    }
+}
+
+/// Closes the cursor of `hstmt`, then frees it.
+#[track_caller]
+pub fn close_and_free_statement(hstmt: SQLHSTMT) {
+    close_cursor(hstmt);
+    free_statement(hstmt);
+}
+
+/// Allocates a descriptor on `dbc` and checks it succeeds.
+#[track_caller]
+pub fn alloc_desc(dbc: SQLHDBC) -> SQLHDESC {
+    let mut desc: SQLHDESC = null_mut();
+    unsafe {
+        execute_and_check!(
+            "SQLAllocHandle (DESC)",
+            dbc,
+            SQLAllocHandle,
+            SQL_HANDLE_DESC,
+            dbc,
+            &mut desc
+        );
+    }
+    desc
+}
+
+/// The descriptor handle of the statement attribute `attribute` (e.g. `SQL_ATTR_APP_ROW_DESC`).
+#[track_caller]
+pub fn get_desc_handle(hstmt: SQLHSTMT, attribute: SQLINTEGER) -> SQLHDESC {
+    let mut desc: SQLHDESC = null_mut();
+    unsafe {
+        execute_and_check!(
+            "SQLGetStmtAttr",
+            hstmt,
+            SQLGetStmtAttr,
+            hstmt,
+            attribute,
+            (&raw mut desc).cast(),
+            0,
+            null_mut()
+        );
+    }
+    desc
+}
+
+const TEST_DATABASE_SQL: &[&str] = &[
+    "DROP TABLE IF EXISTS test_table_1;",
+    "CREATE TABLE test_table_1 (id integer PRIMARY KEY, t varchar(20));",
+    "INSERT INTO test_table_1 VALUES (1, 'foo');",
+    "INSERT INTO test_table_1 VALUES (2, 'bar');",
+    "INSERT INTO test_table_1 VALUES (3, 'foobar');",
+    "DROP TABLE IF EXISTS bool_table;",
+    "CREATE TABLE bool_table (id integer, t varchar(5), b boolean);",
+    "INSERT INTO bool_table VALUES (1, 'yeah', true);",
+    "INSERT INTO bool_table VALUES (2, 'yes', true);",
+    "INSERT INTO bool_table VALUES (3, 'true', true);",
+    "INSERT INTO bool_table VALUES (4, 'false', false);",
+    "INSERT INTO bool_table VALUES (5, 'not', false);",
+    "DROP TABLE IF EXISTS bytea_table;",
+    "CREATE TABLE bytea_table (id integer, t blob);",
+    r"INSERT INTO bytea_table VALUES (1, '\x01\x02\x03\x04\x05\x06\x07\x10'::blob);",
+    "INSERT INTO bytea_table VALUES (2, 'bar');",
+    "INSERT INTO bytea_table VALUES (3, 'foobar');",
+    "INSERT INTO bytea_table VALUES (4, 'foo');",
+    "INSERT INTO bytea_table VALUES (5, 'barf');",
+    "DROP TABLE IF EXISTS decimal_table;",
+    "CREATE TABLE decimal_table (col1 DECIMAL(15,2));",
+    "DROP TABLE IF EXISTS interval_table;",
+    "CREATE TABLE interval_table(id integer, iv interval, d varchar(100));",
+    "INSERT INTO interval_table VALUES (1, '1 day', 'one day');",
+    "INSERT INTO interval_table VALUES (2, '10 seconds', 'ten secs');",
+    "INSERT INTO interval_table VALUES (3, '100 years', 'hundred years');",
+    "CREATE VIEW test_view AS SELECT * FROM test_table_1;",
+    "CREATE TABLE lo_test_table (id int4, large_data blob);",
+    "CREATE SCHEMA IF NOT EXISTS ducks;",
+    "DROP TABLE IF EXISTS ducks.test_table_2;",
+    "CREATE TABLE ducks.test_table_2 (id integer PRIMARY KEY, t varchar(20));",
+    "INSERT INTO ducks.test_table_2 VALUES (1, 'quack');",
+    "INSERT INTO ducks.test_table_2 VALUES (2, 'quack quack');",
+    "INSERT INTO ducks.test_table_2 VALUES (3, 'quack quack quack');",
+];
+
 /// Creates the tables `test_table_1`, `bool_table`, `bytea_table`, `decimal_table`, `interval_table`,
 /// `lo_test_table`, `ducks.test_table_2` and the view `test_view`.
 #[track_caller]
 pub fn initialize_database(hstmt: SQLHSTMT) {
-    exec_sql(hstmt, "DROP TABLE IF EXISTS test_table_1;");
-    exec_sql(
-        hstmt,
-        "CREATE TABLE test_table_1 (id integer PRIMARY KEY, t varchar(20));",
-    );
-    exec_sql(hstmt, "INSERT INTO test_table_1 VALUES (1, 'foo');");
-    exec_sql(hstmt, "INSERT INTO test_table_1 VALUES (2, 'bar');");
-    exec_sql(hstmt, "INSERT INTO test_table_1 VALUES (3, 'foobar');");
-
-    exec_sql(hstmt, "DROP TABLE IF EXISTS bool_table;");
-    exec_sql(
-        hstmt,
-        "CREATE TABLE bool_table (id integer, t varchar(5), b boolean);",
-    );
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (1, 'yeah', true);");
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (2, 'yes', true);");
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (3, 'true', true);");
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (4, 'false', false);");
-    exec_sql(hstmt, "INSERT INTO bool_table VALUES (5, 'not', false);");
-
-    exec_sql(hstmt, "DROP TABLE IF EXISTS bytea_table;");
-    exec_sql(hstmt, "CREATE TABLE bytea_table (id integer, t blob);");
-    exec_sql(
-        hstmt,
-        r"INSERT INTO bytea_table VALUES (1, '\x01\x02\x03\x04\x05\x06\x07\x10'::blob);",
-    );
-    exec_sql(hstmt, "INSERT INTO bytea_table VALUES (2, 'bar');");
-    exec_sql(hstmt, "INSERT INTO bytea_table VALUES (3, 'foobar');");
-    exec_sql(hstmt, "INSERT INTO bytea_table VALUES (4, 'foo');");
-    exec_sql(hstmt, "INSERT INTO bytea_table VALUES (5, 'barf');");
-
-    exec_sql(hstmt, "DROP TABLE IF EXISTS decimal_table;");
-    exec_sql(hstmt, "CREATE TABLE decimal_table (col1 DECIMAL(15,2));");
-
-    exec_sql(hstmt, "DROP TABLE IF EXISTS interval_table;");
-    exec_sql(
-        hstmt,
-        "CREATE TABLE interval_table(id integer, iv interval, d varchar(100));",
-    );
-    exec_sql(
-        hstmt,
-        "INSERT INTO interval_table VALUES (1, '1 day', 'one day');",
-    );
-    exec_sql(
-        hstmt,
-        "INSERT INTO interval_table VALUES (2, '10 seconds', 'ten secs');",
-    );
-    exec_sql(
-        hstmt,
-        "INSERT INTO interval_table VALUES (3, '100 years', 'hundred years');",
-    );
-
-    exec_sql(
-        hstmt,
-        "CREATE VIEW test_view AS SELECT * FROM test_table_1;",
-    );
-
-    exec_sql(
-        hstmt,
-        "CREATE TABLE lo_test_table (id int4, large_data blob);",
-    );
-
-    exec_sql(hstmt, "CREATE SCHEMA IF NOT EXISTS ducks;");
-    exec_sql(hstmt, "DROP TABLE IF EXISTS ducks.test_table_2;");
-    exec_sql(
-        hstmt,
-        "CREATE TABLE ducks.test_table_2 (id integer PRIMARY KEY, t varchar(20));",
-    );
-    exec_sql(hstmt, "INSERT INTO ducks.test_table_2 VALUES (1, 'quack');");
-    exec_sql(
-        hstmt,
-        "INSERT INTO ducks.test_table_2 VALUES (2, 'quack quack');",
-    );
-    exec_sql(
-        hstmt,
-        "INSERT INTO ducks.test_table_2 VALUES (3, 'quack quack quack');",
-    );
+    for sql in TEST_DATABASE_SQL {
+        exec_sql(hstmt, sql);
+    }
 }
 
 /// The column sizes the driver reports for some SQL types.
@@ -597,13 +668,17 @@ pub fn convert_to_sqlwchar_nts(s: &str) -> Vec<SQLWCHAR> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// The string in `buffer` up to its first NUL (or its end); invalid UTF-8/UTF-16 becomes U+FFFD.
-pub fn convert_to_string<C: OdbcChar>(buffer: &[C]) -> String {
-    let end = buffer
+/// The number of units in `buffer` before its first NUL (or all of them).
+pub fn nul_terminated_len<C: OdbcChar>(buffer: &[C]) -> usize {
+    buffer
         .iter()
         .position(|unit| *unit == C::default())
-        .unwrap_or(buffer.len());
-    C::decode(&buffer[..end])
+        .unwrap_or(buffer.len())
+}
+
+/// The string in `buffer` up to its first NUL (or its end); invalid UTF-8/UTF-16 becomes U+FFFD.
+pub fn convert_to_string<C: OdbcChar>(buffer: &[C]) -> String {
+    C::decode(&buffer[..nul_terminated_len(buffer)])
 }
 
 /// A value that ODBC passes in place of a `SQLPOINTER` (attribute values) or a C string.
@@ -658,6 +733,7 @@ pub fn get_tester_directory() -> String {
                 source.display()
             );
         }
+
         let copy = format!("{}/storage_version.db", process_scratch_dir());
         std::fs::copy(&source, &copy).expect("copy storage_version.db");
         copy

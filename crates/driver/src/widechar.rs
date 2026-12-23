@@ -128,6 +128,7 @@ fn validate_next(bytes: &[u8]) -> Result<(u32, usize), Utf8Error> {
     if length == 0 {
         return Err(Utf8Error::InvalidLead);
     }
+
     let mut cp = u32::from(bytes[0]);
     for i in 1..length {
         let Some(&byte) = bytes.get(i) else {
@@ -147,6 +148,7 @@ fn validate_next(bytes: &[u8]) -> Result<(u32, usize), Utf8Error> {
     if cp > 0x10ffff || (0xd800..=0xdfff).contains(&cp) {
         return Err(Utf8Error::InvalidCodePoint);
     }
+
     let overlong = (cp < 0x80 && length != 1)
         || ((0x80..0x800).contains(&cp) && length != 2)
         || ((0x800..0x10000).contains(&cp) && length != 3);
@@ -202,6 +204,7 @@ pub(crate) unsafe fn utf16_length(buf: *const SQLWCHAR) -> usize {
     if buf.is_null() {
         return 0;
     }
+
     let mut len = 0;
     // SAFETY: the caller guarantees a terminated string.
     while unsafe { *buf.add(len) } != 0 {
@@ -234,6 +237,7 @@ pub(crate) unsafe fn utf16_write_str(
     if utf8_vec.is_empty() || buffer_len_chars <= 0 {
         return 0;
     }
+
     let len_utf8 = utf8_vec
         .iter()
         .position(|&b| b == 0)
@@ -245,6 +249,7 @@ pub(crate) unsafe fn utf16_write_str(
         }
         return 0;
     }
+
     let (utf16_vec, _) = utf8_to_utf16_lenient(&utf8_vec[..len_utf8]);
     let len_chars = utf16_vec.len().min((buffer_len_chars - 1) as usize);
     if !utf16_str_out.is_null() {
@@ -508,7 +513,6 @@ mod tests {
     const INVALID_UTF16_SURROGATE: &[u16] = &[0xdc00, 0xd800];
     const INCOMPLETE_UTF16_SURROGATE: &[u16] = &[0xd800];
     const VALID_UTF16_SURROGATE: &[u16] = &[0xd800, 0xdc00];
-    const REPLACEMENT: u16 = 0xfffd;
 
     fn hello_around<T: Copy>(hello: &[T], middle: &[T]) -> Vec<T> {
         [hello, middle, hello].concat()
@@ -563,23 +567,23 @@ mod tests {
     #[test]
     fn test_utf16_replace_invalid_invalid_utf16_surrogate() {
         assert_eq!(
-            utf16_replace_invalid(INVALID_UTF16_SURROGATE, REPLACEMENT),
-            vec![REPLACEMENT, REPLACEMENT]
+            utf16_replace_invalid(INVALID_UTF16_SURROGATE, INVALID_CHAR_REPLACEMENT),
+            vec![INVALID_CHAR_REPLACEMENT, INVALID_CHAR_REPLACEMENT]
         );
     }
 
     #[test]
     fn test_utf16_replace_invalid_incomplete_utf16_surrogate() {
         assert_eq!(
-            utf16_replace_invalid(INCOMPLETE_UTF16_SURROGATE, REPLACEMENT),
-            vec![REPLACEMENT]
+            utf16_replace_invalid(INCOMPLETE_UTF16_SURROGATE, INVALID_CHAR_REPLACEMENT),
+            vec![INVALID_CHAR_REPLACEMENT]
         );
     }
 
     #[test]
     fn test_utf16_replace_invalid_valid_utf16_surrogate() {
         assert_eq!(
-            utf16_replace_invalid(VALID_UTF16_SURROGATE, REPLACEMENT),
+            utf16_replace_invalid(VALID_UTF16_SURROGATE, INVALID_CHAR_REPLACEMENT),
             VALID_UTF16_SURROGATE
         );
     }
@@ -587,26 +591,29 @@ mod tests {
     #[test]
     fn test_utf16_replace_invalid_hello_invalid_utf16_surrogate() {
         let in_buf = hello_around(HELLO_BG_UTF16, INVALID_UTF16_SURROGATE);
-        let replaced = utf16_replace_invalid(&in_buf, REPLACEMENT);
+        let replaced = utf16_replace_invalid(&in_buf, INVALID_CHAR_REPLACEMENT);
         assert_eq!(&replaced[..9], HELLO_BG_UTF16);
         assert_eq!(&replaced[11..20], HELLO_BG_UTF16);
-        assert_eq!(replaced[9], REPLACEMENT);
-        assert_eq!(replaced[10], REPLACEMENT);
+        assert_eq!(replaced[9], INVALID_CHAR_REPLACEMENT);
+        assert_eq!(replaced[10], INVALID_CHAR_REPLACEMENT);
     }
 
     #[test]
     fn test_utf16_replace_invalid_hello_incomplete_utf16_surrogate() {
         let in_buf = hello_around(HELLO_BG_UTF16, INCOMPLETE_UTF16_SURROGATE);
-        let replaced = utf16_replace_invalid(&in_buf, REPLACEMENT);
+        let replaced = utf16_replace_invalid(&in_buf, INVALID_CHAR_REPLACEMENT);
         assert_eq!(&replaced[..9], HELLO_BG_UTF16);
         assert_eq!(&replaced[10..19], HELLO_BG_UTF16);
-        assert_eq!(replaced[9], REPLACEMENT);
+        assert_eq!(replaced[9], INVALID_CHAR_REPLACEMENT);
     }
 
     #[test]
     fn test_utf16_replace_invalid_hello_valid_utf16_surrogate() {
         let in_buf = hello_around(HELLO_BG_UTF16, VALID_UTF16_SURROGATE);
-        assert_eq!(utf16_replace_invalid(&in_buf, REPLACEMENT), in_buf);
+        assert_eq!(
+            utf16_replace_invalid(&in_buf, INVALID_CHAR_REPLACEMENT),
+            in_buf
+        );
     }
 
     #[test]
@@ -714,7 +721,7 @@ mod tests {
         let n = HELLO_BG_UTF16.len();
         assert_eq!(&res[..n], HELLO_BG_UTF16);
         assert_eq!(&res[12..12 + n], HELLO_BG_UTF16);
-        assert_eq!(&res[n..n + 3], &[0x48, REPLACEMENT, 0x65]);
+        assert_eq!(&res[n..n + 3], &[0x48, INVALID_CHAR_REPLACEMENT, 0x65]);
     }
 
     #[test]
@@ -725,7 +732,7 @@ mod tests {
         let n = HELLO_BG_UTF16.len();
         assert_eq!(&res[..n], HELLO_BG_UTF16);
         assert_eq!(&res[10..10 + n], HELLO_BG_UTF16);
-        assert_eq!(res[n], REPLACEMENT);
+        assert_eq!(res[n], INVALID_CHAR_REPLACEMENT);
     }
 
     #[test]
@@ -736,7 +743,7 @@ mod tests {
         let n = HELLO_BG_UTF16.len();
         assert_eq!(&res[..n], HELLO_BG_UTF16);
         assert_eq!(&res[10..10 + n], HELLO_BG_UTF16);
-        assert_eq!(res[n], REPLACEMENT);
+        assert_eq!(res[n], INVALID_CHAR_REPLACEMENT);
     }
 
     #[test]

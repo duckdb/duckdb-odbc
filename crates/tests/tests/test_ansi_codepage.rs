@@ -96,9 +96,7 @@ fn connect_fails(options: &str, expected_message: &str) {
     let (env, dbc) = alloc_handles();
     assert_eq!(driver_connect(dbc, options), SQL_ERROR);
 
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, dbc, SQL_HANDLE_DBC);
+    let (state, message) = access_diagnostic(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "HY024");
     assert!(message.contains("ansi_codepage"), "{message}");
     assert!(message.contains(expected_message), "{message}");

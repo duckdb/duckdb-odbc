@@ -28,6 +28,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
             .wrapping_add(w[i - 7])
             .wrapping_add(s1);
     }
+
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
     for i in 0..64 {
         let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
@@ -60,6 +61,7 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     for block in blocks {
         compress(&mut state, block);
     }
+
     let mut tail = [0u8; 128];
     tail[..rest.len()].copy_from_slice(rest);
     tail[rest.len()] = 0x80;
@@ -69,6 +71,7 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     for block in tail[..tail_len].as_chunks::<64>().0 {
         compress(&mut state, block);
     }
+
     let mut digest = [0u8; 32];
     for (bytes, value) in digest.as_chunks_mut::<4>().0.iter_mut().zip(state) {
         bytes.copy_from_slice(&value.to_be_bytes());

@@ -190,9 +190,7 @@ fn fetch_rows(hstmt: SQLHSTMT, from: i64, to: i64, factor: i64) {
 
 #[track_caller]
 fn diagnostic(hstmt: SQLHSTMT) -> (String, String) {
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+    let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
     (state, message)
 }
 
@@ -395,9 +393,7 @@ fn test_invalid_odbc_stream_results_option_value() {
         );
         assert_eq!(ret, SQL_ERROR);
     }
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, dbc, SQL_HANDLE_DBC);
+    let (state, message) = access_diagnostic(dbc, SQL_HANDLE_DBC);
     assert_eq!(state, "HY024");
     assert!(message.contains("odbc_stream_results"), "{message}");
 

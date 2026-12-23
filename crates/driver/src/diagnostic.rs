@@ -163,19 +163,48 @@ pub(crate) struct DiagRecord {
     pub(crate) sql_diag_native: SQLINTEGER,
     pub(crate) sql_diag_row_number: SQLLEN,
     pub(crate) sql_diag_server_name: String,
-    pub(crate) sql_diag_sqlstate: String,
+    pub(crate) sql_diag_sqlstate: SqlState,
     pub(crate) sql_diag_message_text: String,
 }
 
 impl DiagRecord {
-    pub(crate) fn new(msg: &str, sqlstate: SqlState, server_name: &str) -> Self {
+    /// The message text is prefixed with `ODBC_DuckDB[->data source][->component]` and a newline, the identifiers of
+    /// "Diagnostic Messages" in the ODBC docs.
+    pub(crate) fn new(msg: &str, sqlstate: SqlState, server_name: &str, component: &str) -> Self {
+        let mut text = String::from("ODBC_DuckDB");
+        if !server_name.is_empty() {
+            text += "->";
+            text += server_name;
+        }
+        if !component.is_empty() {
+            text += "->";
+            text += component;
+        }
+        text += "\n";
+        text += msg;
         DiagRecord {
             sql_diag_column_number: SQL_NO_COLUMN_NUMBER,
             sql_diag_native: 0,
             sql_diag_row_number: SQL_NO_ROW_NUMBER,
             sql_diag_server_name: server_name.to_owned(),
-            sql_diag_sqlstate: sqlstate.code().to_owned(),
-            sql_diag_message_text: msg.to_owned(),
+            sql_diag_sqlstate: sqlstate,
+            sql_diag_message_text: text,
+        }
+    }
+
+    pub(crate) fn class_origin(&self) -> &'static str {
+        if self.sql_diag_sqlstate.code().contains("IM") {
+            "ODBC 3.0"
+        } else {
+            "ISO 9075"
+        }
+    }
+
+    pub(crate) fn subclass_origin(&self) -> &'static str {
+        if ODBC3_SUBCLASS_ORIGIN.contains(&self.sql_diag_sqlstate.code()) {
+            "ODBC 3.0"
+        } else {
+            "ISO 9075"
         }
     }
 }
@@ -207,34 +236,6 @@ impl OdbcDiagnostic {
                 | SQL_DIAG_SQLSTATE
                 | SQL_DIAG_SUBCLASS_ORIGIN
         )
-    }
-
-    /// Formats the message as `[vendor][component][data source] text`, see "Diagnostic Messages" in the ODBC docs.
-    pub(crate) fn format_diagnostic_message(
-        diag_record: &mut DiagRecord,
-        data_source: &str,
-        component: &str,
-    ) {
-        let mut msg = String::from("ODBC_DuckDB");
-        if !data_source.is_empty() {
-            msg += "->";
-            msg += data_source;
-        }
-        if !component.is_empty() {
-            msg += "->";
-            msg += component;
-        }
-        msg += "\n";
-        msg += &diag_record.sql_diag_message_text;
-        diag_record.sql_diag_message_text = msg;
-    }
-
-    pub(crate) fn add_diag_record(&mut self, diag_record: DiagRecord) {
-        self.diag_records.push(diag_record);
-    }
-
-    pub(crate) fn get_total_records(&self) -> usize {
-        self.diag_records.len()
     }
 
     pub(crate) fn clean(&mut self) {
@@ -279,22 +280,5 @@ impl OdbcDiagnostic {
 
     pub(crate) fn verify_record_index(&self, rec_idx: SQLINTEGER) -> bool {
         rec_idx >= 0 && (rec_idx as usize) < self.diag_records.len()
-    }
-
-    pub(crate) fn get_diag_class_origin(&self, rec_idx: usize) -> &'static str {
-        if self.diag_records[rec_idx].sql_diag_sqlstate.contains("IM") {
-            "ODBC 3.0"
-        } else {
-            "ISO 9075"
-        }
-    }
-
-    pub(crate) fn get_diag_subclass_origin(&self, rec_idx: usize) -> &'static str {
-        let sqlstate = self.diag_records[rec_idx].sql_diag_sqlstate.as_str();
-        if ODBC3_SUBCLASS_ORIGIN.contains(&sqlstate) {
-            "ODBC 3.0"
-        } else {
-            "ISO 9075"
-        }
     }
 }

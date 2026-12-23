@@ -23,27 +23,18 @@
 //!
 //! ```no_run
 //! use duckdb_odbc_tests::*;
-//! use std::ptr::null_mut;
 //!
 //! fn test_cte() {
 //!     let (env, dbc) = connect_to_database();
-//!     let mut hstmt: SQLHSTMT = null_mut();
+//!     let hstmt = alloc_statement(dbc);
+//!     exec_sql(hstmt, "SELECT 42");
 //!     unsafe {
-//!         execute_and_check!("SQLAllocHandle (HSTMT)", hstmt, SQLAllocHandle, SQL_HANDLE_STMT, dbc, &mut hstmt);
-//!         execute_and_check!(
-//!             "SQLExecDirect",
-//!             hstmt,
-//!             SQLExecDirect,
-//!             hstmt,
-//!             convert_to_sqlchar("SELECT 42").as_mut_ptr(),
-//!             SQL_NTS
-//!         );
 //!         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
 //!         data_check(hstmt, 1, "42");
 //!         let mut num_cols: SQLSMALLINT = 0;
 //!         assert_eq!(SQLNumResultCols(hstmt, &mut num_cols), SQL_SUCCESS);
-//!         execute_and_check!("SQLFreeHandle (HSTMT)", hstmt, SQLFreeHandle, SQL_HANDLE_STMT, hstmt);
 //!     }
+//!     free_statement(hstmt);
 //!     disconnect_from_database(env, dbc);
 //! }
 //! ```
@@ -55,7 +46,10 @@
 //! - [`data_check`], [`data_check_wide`] and [`metadata_check`] check a column of the current row or result.
 //! - [`connect_to_database`] (DSN `DuckDB`) and [`driver_connect_to_database`] (a connection string) return
 //!   `(env, dbc)`, which [`disconnect_from_database`] releases.
-//! - [`exec_sql`] runs a statement, [`initialize_database`] creates the shared test tables.
+//! - [`allocate_connection`] returns an unconnected `(env, dbc)`; [`alloc_statement`], [`close_cursor`],
+//!   [`free_statement`] and [`close_and_free_statement`] manage a statement.
+//! - [`exec_sql`], [`exec_sql_wide`] and [`prepare`] run or prepare a statement, [`initialize_database`] creates
+//!   the shared test tables.
 //! - [`convert_to_sqlchar`], [`convert_to_sqlwchar_nts`], [`convert_to_string`] and [`convert_to_sqlpointer`]
 //!   convert between Rust strings and ODBC buffers and pointers.
 //! - [`get_tester_directory`], [`TempDirectory`], [`write_string_to_file`] and [`UserOdbcIni`] provide databases,

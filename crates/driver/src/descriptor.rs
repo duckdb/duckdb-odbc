@@ -102,10 +102,10 @@ impl Default for DescRecord {
 }
 
 impl DescRecord {
-    /// Sets the type fields from the first row of the type table for `sql_type`; `SQL_ERROR` when there is none.
-    pub(crate) fn set_sql_desc_type(&mut self, sql_type: SQLSMALLINT) -> SQLRETURN {
+    /// Sets the type fields from the first row of the type table for `sql_type`; false when there is none.
+    pub(crate) fn set_sql_desc_type(&mut self, sql_type: SQLSMALLINT) -> bool {
         let Some(type_info) = api_info::find_data_type(sql_type).into_iter().next() else {
-            return SQL_ERROR;
+            return false;
         };
         // for consistency check set all other fields according to the first returned OdbcTypeInfo
         self.set_sql_data_type(type_info.sql_data_type);
@@ -132,22 +132,16 @@ impl DescRecord {
             type_info.num_prec_radix
         };
         self.sql_desc_unsigned = type_info.unsigned_attribute;
-        SQL_SUCCESS
+        true
     }
 
-    pub(crate) fn set_sql_data_type(&mut self, sql_type: SQLSMALLINT) -> SQLRETURN {
+    pub(crate) fn set_sql_data_type(&mut self, sql_type: SQLSMALLINT) {
         self.sql_desc_type = sql_type;
         self.sql_desc_concise_type = sql_type;
-        if odbc_interval::is_interval_type(sql_type) {
+        if let Some(interval_code) = odbc_interval::interval_code(sql_type) {
             self.sql_desc_type = SQL_INTERVAL;
-            self.sql_desc_concise_type = sql_type;
-            let interval_code = odbc_interval::get_interval_code(sql_type);
-            if interval_code == SQL_ERROR {
-                return SQL_ERROR;
-            }
             self.sql_desc_datetime_interval_code = interval_code;
         }
-        SQL_SUCCESS
     }
 
     /// TRUE for an unsigned column and for a non-numeric one, whose type table row has no UNSIGNED_ATTRIBUTE.
@@ -158,6 +152,65 @@ impl DescRecord {
         {
             self.sql_desc_unsigned = SQL_TRUE;
         }
+    }
+
+    fn for_result_column(col_type: &OdbcType, name: &str) -> DescRecord {
+        let mut new_record = DescRecord {
+            logical_type: col_type.clone(),
+            sql_desc_base_column_name: name.to_owned(),
+            sql_desc_name: name.to_owned(),
+            sql_desc_label: name.to_owned(),
+            sql_desc_length: name.len() as SQLULEN,
+            sql_desc_unnamed: if name.is_empty() {
+                SQL_UNNAMED
+            } else {
+                SQL_NAMED
+            },
+            ..DescRecord::default()
+        };
+
+        let sql_type = col_type.sql_type();
+        if sql_type == SQL_INTERVAL {
+            // default mapping from INTERVAL -> SQL_INTERVAL_DAY_TO_SECOND
+            new_record.set_sql_desc_type(SQL_INTERVAL_DAY_TO_SECOND);
+        } else {
+            new_record.set_sql_desc_type(sql_type);
+        }
+
+        // unknown types (e.g. UUID) are cast to VARCHAR, see api_info
+        new_record.sql_desc_type_name = if sql_type == SQL_UNKNOWN_TYPE {
+            "VARCHAR".to_owned()
+        } else {
+            col_type.physical_type_name.to_owned()
+        };
+
+        if sql_type == SQL_DECIMAL || sql_type == SQL_NUMERIC {
+            // set_sql_desc_type initializes precision=38, scale=0 for both types; only DECIMAL types need their
+            // own precision/scale
+            if col_type.id == duckdb_neo::logical_type::LogicalTypeID::Decimal {
+                // the descriptor fields are SQLSMALLINT: the width and scale of a wide DECIMAL saturate there,
+                // while SQLDescribeCol and SQLColAttribute report them from the type
+                new_record.sql_desc_precision =
+                    api_info::saturate_to_small_int(u64::from(col_type.decimal_width));
+                new_record.sql_desc_scale =
+                    api_info::saturate_to_small_int(u64::from(col_type.decimal_scale));
+            }
+        } else if sql_type == SQL_TYPE_TIME || sql_type == SQL_TYPE_TIMESTAMP {
+            let precision = SQLSMALLINT::from(col_type.temporal_precision());
+            new_record.sql_desc_precision = precision;
+            // ODBC uses scale for fractional seconds
+            new_record.sql_desc_scale = precision;
+        }
+
+        new_record.sql_desc_display_size = col_type.display_size();
+        new_record.set_desc_unsigned_field(col_type);
+
+        // the name of DuckDB's system catalog
+        new_record.sql_desc_catalog_name = "system".to_owned();
+        // the schema of the column's table is not known: an empty string, as the ODBC docs allow
+        new_record.sql_desc_schema_name = String::new();
+
+        new_record
     }
 }
 
@@ -205,31 +258,16 @@ impl AsOdbcHandle for OdbcHandleDesc {
 }
 
 impl OdbcHandleDesc {
-    pub(crate) fn new(
-        dbc: *mut OdbcHandleDbc,
-        stmt: *mut OdbcHandleStmt,
-        explicit_desc: bool,
-    ) -> Self {
-        let mut header = DescHeader::default();
-        if explicit_desc {
-            header.sql_desc_alloc_type = SQL_DESC_ALLOC_USER;
-        }
-        OdbcHandleDesc {
+    /// A descriptor on the heap, whose address is its handle; freed with [`OdbcHandleDesc::free`]. The IRD's
+    /// statement is set once the statement is allocated.
+    pub(crate) fn alloc(dbc: *mut OdbcHandleDbc) -> NonNull<OdbcHandleDesc> {
+        let desc = Box::into_raw(Box::new(OdbcHandleDesc {
             base: OdbcHandle::new(OdbcHandleType::Desc),
-            header,
+            header: DescHeader::default(),
             records: Vec::new(),
             dbc,
-            stmt,
-        }
-    }
-
-    /// A descriptor on the heap, whose address is its handle; freed with [`OdbcHandleDesc::free`].
-    pub(crate) fn alloc(
-        dbc: *mut OdbcHandleDbc,
-        stmt: *mut OdbcHandleStmt,
-        explicit_desc: bool,
-    ) -> NonNull<OdbcHandleDesc> {
-        let desc = Box::into_raw(Box::new(OdbcHandleDesc::new(dbc, stmt, explicit_desc)));
+            stmt: null_mut(),
+        }));
         // SAFETY: Box::into_raw does not return null.
         unsafe { NonNull::new_unchecked(desc) }
     }
@@ -246,7 +284,7 @@ impl OdbcHandleDesc {
     /// # Safety
     /// `dbc` must be a live connection handle.
     pub(crate) unsafe fn alloc_explicit(dbc: *mut OdbcHandleDbc) -> *mut OdbcHandleDesc {
-        let desc = OdbcHandleDesc::alloc(dbc, null_mut(), false).as_ptr();
+        let desc = OdbcHandleDesc::alloc(dbc).as_ptr();
         // SAFETY: guaranteed by the caller.
         unsafe { (*dbc).vec_desc_ref.push(desc) };
         desc
@@ -260,16 +298,20 @@ impl OdbcHandleDesc {
         unsafe { (*self.dbc).get_data_source_name() }
     }
 
-    fn set_diag(&mut self, msg: &str, sqlstate: SqlState) -> SQLRETURN {
+    /// Adds a diagnostic record with the data source name of the connection and returns `ret`.
+    pub(crate) fn set_diag(
+        &mut self,
+        ret: SQLRETURN,
+        component: &str,
+        msg: &str,
+        sqlstate: SqlState,
+    ) -> SQLRETURN {
         let data_source = self.data_source_name();
-        set_diagnostic_record(
-            self,
-            SQL_ERROR,
-            "SQLSetDescField",
-            msg,
-            sqlstate,
-            &data_source,
-        )
+        set_diagnostic_record(self, ret, component, msg, sqlstate, &data_source)
+    }
+
+    fn set_field_error(&mut self, msg: &str, sqlstate: SqlState) -> SQLRETURN {
+        self.set_diag(SQL_ERROR, "SQLSetDescField", msg, sqlstate)
     }
 
     /// Copies the header and records of `other` (SQLCopyDesc); the allocation type is the descriptor's own.
@@ -289,16 +331,12 @@ impl OdbcHandleDesc {
         &mut self.records[param_idx]
     }
 
-    pub(crate) fn get_record_count(&self) -> usize {
-        self.records.len()
-    }
-
     pub(crate) fn return_invalid_field_identifier(&mut self, is_readonly: bool) -> SQLRETURN {
         let mut msg = String::from("Invalid descriptor field identifier");
         if is_readonly {
             msg += " (read-only field)";
         }
-        self.set_diag(&msg, SqlState::ST_HY092)
+        self.set_field_error(&msg, SqlState::ST_HY092)
     }
 
     /// SQLSetDescField. The value of an integer or pointer field is `value_ptr` itself, as ODBC passes it.
@@ -312,66 +350,87 @@ impl OdbcHandleDesc {
         value_ptr: SQLPOINTER,
         buffer_length: SQLINTEGER,
     ) -> SQLRETURN {
-        // descriptor header fields
-        match field_identifier {
-            SQL_DESC_ALLOC_TYPE => return self.return_invalid_field_identifier(true),
-            SQL_DESC_ARRAY_SIZE => {
-                if self.is_id() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                let size = value_ptr as SQLULEN;
-                if size == 0 {
-                    return self
-                        .set_diag("Invalid attribute/option identifier.", SqlState::ST_HY092);
-                }
-                self.header.sql_desc_array_size = size;
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_ARRAY_STATUS_PTR => {
-                self.header.sql_desc_array_status_ptr = value_ptr.cast();
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_BIND_OFFSET_PTR => {
-                if self.is_id() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                self.header.sql_desc_bind_offset_ptr = value_ptr.cast();
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_BIND_TYPE => {
-                if self.is_id() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                self.header.sql_desc_bind_type = value_ptr as SQLLEN as SQLINTEGER;
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_COUNT => {
-                if self.is_ird() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                self.header.sql_desc_count = small_int_value(value_ptr);
-                return SQL_SUCCESS;
-            }
-            SQL_DESC_ROWS_PROCESSED_PTR => {
-                if self.is_ad() {
-                    return self.return_invalid_field_identifier(false);
-                }
-                self.header.sql_desc_rows_processed_ptr = value_ptr.cast();
-                return SQL_SUCCESS;
-            }
-            _ => {}
+        if let Some(ret) = self.set_header_field(field_identifier, value_ptr) {
+            return ret;
         }
 
         if rec_number <= 0 {
-            return self.set_diag("Invalid descriptor index.", SqlState::ST_07009);
+            return self.set_field_error("Invalid descriptor index.", SqlState::ST_07009);
         }
+
         let rec_idx = (rec_number - 1) as usize;
         self.get_desc_record(rec_idx);
-        let is_id = self.is_id();
-        let is_ird = self.is_ird();
-        let is_ipd = self.is_ipd();
+        match self.is_readonly_record_field(field_identifier) {
+            None => return self.return_invalid_field_identifier(false),
+            Some(true) => return self.return_invalid_field_identifier(true),
+            Some(false) => {}
+        }
+        // SAFETY: guaranteed by the caller.
+        unsafe { self.set_record_field(rec_idx, field_identifier, value_ptr, buffer_length) }
+    }
 
-        // checking descriptor record fields
+    // None for a field that is not a header field.
+    fn set_header_field(
+        &mut self,
+        field_identifier: SQLSMALLINT,
+        value_ptr: SQLPOINTER,
+    ) -> Option<SQLRETURN> {
+        let ret = match field_identifier {
+            SQL_DESC_ALLOC_TYPE => self.return_invalid_field_identifier(true),
+            SQL_DESC_ARRAY_SIZE => {
+                if self.is_id() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+
+                let size = value_ptr as SQLULEN;
+                if size == 0 {
+                    return Some(self.set_field_error(
+                        "Invalid attribute/option identifier.",
+                        SqlState::ST_HY092,
+                    ));
+                }
+                self.header.sql_desc_array_size = size;
+                SQL_SUCCESS
+            }
+            SQL_DESC_ARRAY_STATUS_PTR => {
+                self.header.sql_desc_array_status_ptr = value_ptr.cast();
+                SQL_SUCCESS
+            }
+            SQL_DESC_BIND_OFFSET_PTR => {
+                if self.is_id() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                self.header.sql_desc_bind_offset_ptr = value_ptr.cast();
+                SQL_SUCCESS
+            }
+            SQL_DESC_BIND_TYPE => {
+                if self.is_id() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                self.header.sql_desc_bind_type = value_ptr as SQLLEN as SQLINTEGER;
+                SQL_SUCCESS
+            }
+            SQL_DESC_COUNT => {
+                if self.is_ird() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                self.header.sql_desc_count = small_int_value(value_ptr);
+                SQL_SUCCESS
+            }
+            SQL_DESC_ROWS_PROCESSED_PTR => {
+                if self.is_ad() {
+                    return Some(self.return_invalid_field_identifier(false));
+                }
+                self.header.sql_desc_rows_processed_ptr = value_ptr.cast();
+                SQL_SUCCESS
+            }
+            _ => return None,
+        };
+        Some(ret)
+    }
+
+    // None for a field that is not a record field.
+    fn is_readonly_record_field(&self, field_identifier: SQLSMALLINT) -> Option<bool> {
         let readonly = match field_identifier {
             SQL_DESC_AUTO_UNIQUE_VALUE
             | SQL_DESC_BASE_COLUMN_NAME
@@ -400,24 +459,32 @@ impl OdbcHandleDesc {
             | SQL_DESC_OCTET_LENGTH
             | SQL_DESC_PRECISION
             | SQL_DESC_SCALE
-            | SQL_DESC_TYPE => is_ird,
-            SQL_DESC_DATA_PTR | SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR => is_id,
-            SQL_DESC_NAME | SQL_DESC_PARAMETER_TYPE | SQL_DESC_UNNAMED => !is_ipd,
-            _ => return self.return_invalid_field_identifier(false),
+            | SQL_DESC_TYPE => self.is_ird(),
+            SQL_DESC_DATA_PTR | SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR => self.is_id(),
+            SQL_DESC_NAME | SQL_DESC_PARAMETER_TYPE | SQL_DESC_UNNAMED => !self.is_ipd(),
+            _ => return None,
         };
-        if readonly {
-            return self.return_invalid_field_identifier(true);
-        }
+        Some(readonly)
+    }
 
+    unsafe fn set_record_field(
+        &mut self,
+        rec_idx: usize,
+        field_identifier: SQLSMALLINT,
+        value_ptr: SQLPOINTER,
+        buffer_length: SQLINTEGER,
+    ) -> SQLRETURN {
         let record = &mut self.records[rec_idx];
         match field_identifier {
             SQL_DESC_CONCISE_TYPE => record.sql_desc_concise_type = small_int_value(value_ptr),
             SQL_DESC_DATA_PTR => record.sql_desc_data_ptr = value_ptr,
             SQL_DESC_DATETIME_INTERVAL_CODE => {
                 let sql_type = record.sql_desc_type;
-                if record.set_sql_desc_type(sql_type) != SQL_SUCCESS {
-                    return self
-                        .set_diag("Inconsistent descriptor information.", SqlState::ST_HY021);
+                if !record.set_sql_desc_type(sql_type) {
+                    return self.set_field_error(
+                        "Inconsistent descriptor information.",
+                        SqlState::ST_HY021,
+                    );
                 }
             }
             SQL_DESC_DATETIME_INTERVAL_PRECISION => {
@@ -431,7 +498,7 @@ impl OdbcHandleDesc {
                     odbc_utils::convert_sqlchar_to_string(value_ptr.cast(), buffer_length)
                 } {
                     Ok(name) => record.sql_desc_name = name,
-                    Err(error) => return self.set_diag(error.message(), SqlState::ST_HY000),
+                    Err(error) => return self.set_field_error(error.message(), SqlState::ST_HY000),
                 }
             }
             SQL_DESC_NUM_PREC_RADIX => {
@@ -443,9 +510,11 @@ impl OdbcHandleDesc {
             SQL_DESC_PRECISION => record.sql_desc_precision = small_int_value(value_ptr),
             SQL_DESC_SCALE => record.sql_desc_scale = small_int_value(value_ptr),
             SQL_DESC_TYPE => {
-                if record.set_sql_desc_type(small_int_value(value_ptr)) != SQL_SUCCESS {
-                    return self
-                        .set_diag("Inconsistent descriptor information.", SqlState::ST_HY021);
+                if !record.set_sql_desc_type(small_int_value(value_ptr)) {
+                    return self.set_field_error(
+                        "Inconsistent descriptor information.",
+                        SqlState::ST_HY021,
+                    );
                 }
             }
             SQL_DESC_UNNAMED => record.sql_desc_unnamed = small_int_value(value_ptr),
@@ -456,6 +525,16 @@ impl OdbcHandleDesc {
 
     pub(crate) fn reset(&mut self) {
         self.records.clear();
+    }
+
+    /// Describes the result columns in the IRD.
+    pub(crate) fn fill_ird(&mut self, types: &[OdbcType], names: &[String]) {
+        self.reset();
+        self.header.sql_desc_count = 0;
+        for (col_type, name) in types.iter().zip(names) {
+            self.records
+                .push(DescRecord::for_result_column(col_type, name));
+        }
     }
 
     /// An implementation descriptor; only the IRD knows its statement.
@@ -470,17 +549,104 @@ impl OdbcHandleDesc {
 
     pub(crate) fn is_ird(&self) -> bool {
         // SAFETY: an implementation descriptor's statement owns it.
-        self.is_id() && std::ptr::eq(unsafe { (*self.stmt).row_desc.get_ird() }, self)
+        self.is_id() && std::ptr::eq(unsafe { (*self.stmt).row_desc.imp_ptr() }, self)
     }
 
     pub(crate) fn is_ipd(&self) -> bool {
         // SAFETY: an implementation descriptor's statement owns it.
-        self.is_id() && std::ptr::eq(unsafe { (*self.stmt).param_desc.get_ipd() }, self)
+        self.is_id() && std::ptr::eq(unsafe { (*self.stmt).param_desc.descs.imp_ptr() }, self)
     }
 
     pub(crate) fn add_more_records(&mut self, new_size: SQLSMALLINT) {
         self.records
             .resize_with(usize::try_from(new_size).unwrap_or(0), DescRecord::default);
         self.header.sql_desc_count = new_size;
+    }
+}
+
+/// The implicit application and implementation descriptors of a statement's rows or parameters, owned here (the
+/// application reaches them through their handles), and the application descriptor in use.
+pub(crate) struct DescriptorPair {
+    app: NonNull<OdbcHandleDesc>,
+    imp: NonNull<OdbcHandleDesc>,
+    // `app`, or one the application allocated and set (SQL_ATTR_APP_ROW_DESC, SQL_ATTR_APP_PARAM_DESC)
+    cur_app: *mut OdbcHandleDesc,
+}
+
+impl Drop for DescriptorPair {
+    fn drop(&mut self) {
+        // SAFETY: both were allocated in new and are not used after the statement is freed.
+        unsafe {
+            OdbcHandleDesc::free(self.app);
+            OdbcHandleDesc::free(self.imp);
+        }
+    }
+}
+
+impl DescriptorPair {
+    pub(crate) fn new(dbc: *mut OdbcHandleDbc) -> Self {
+        let app = OdbcHandleDesc::alloc(dbc);
+        let imp = OdbcHandleDesc::alloc(dbc);
+        DescriptorPair {
+            app,
+            imp,
+            cur_app: app.as_ptr(),
+        }
+    }
+
+    /// The implicit application descriptor, also when the application set another one.
+    pub(crate) fn app(&self) -> &OdbcHandleDesc {
+        // SAFETY: owned by self; references to it only live during one entry point call.
+        unsafe { self.app.as_ref() }
+    }
+
+    pub(crate) fn app_mut(&mut self) -> &mut OdbcHandleDesc {
+        // SAFETY: as in app.
+        unsafe { self.app.as_mut() }
+    }
+
+    pub(crate) fn imp(&self) -> &OdbcHandleDesc {
+        // SAFETY: as in app.
+        unsafe { self.imp.as_ref() }
+    }
+
+    pub(crate) fn imp_mut(&mut self) -> &mut OdbcHandleDesc {
+        // SAFETY: as in app.
+        unsafe { self.imp.as_mut() }
+    }
+
+    pub(crate) fn cur_app(&self) -> &OdbcHandleDesc {
+        // SAFETY: the current descriptor is the implicit one, or a live explicit one (freeing it resets the pointer).
+        unsafe { &*self.cur_app }
+    }
+
+    pub(crate) fn cur_app_mut(&mut self) -> &mut OdbcHandleDesc {
+        // SAFETY: as in cur_app.
+        unsafe { &mut *self.cur_app }
+    }
+
+    pub(crate) fn imp_ptr(&self) -> *mut OdbcHandleDesc {
+        self.imp.as_ptr()
+    }
+
+    pub(crate) fn cur_app_ptr(&self) -> *mut OdbcHandleDesc {
+        self.cur_app
+    }
+
+    /// Uses `new_app` as the application descriptor; a null descriptor restores the implicit one.
+    ///
+    /// # Safety
+    /// `new_app` must be null, the implicit descriptor or a live explicit descriptor of the statement's connection.
+    pub(crate) unsafe fn set_current_app(&mut self, new_app: *mut OdbcHandleDesc) {
+        if new_app.is_null() || new_app == self.app.as_ptr() {
+            self.reset_current_app();
+            return;
+        }
+        self.cur_app = new_app;
+        self.cur_app_mut().header.sql_desc_alloc_type = SQL_DESC_ALLOC_USER;
+    }
+
+    pub(crate) fn reset_current_app(&mut self) {
+        self.cur_app = self.app.as_ptr();
     }
 }

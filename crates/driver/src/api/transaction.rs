@@ -33,29 +33,19 @@ pub unsafe extern "system" fn SQLEndTran(
             // the one that is still streamed, before the transaction ends
             SQL_COMMIT | SQL_ROLLBACK => match dbc.end_transaction(completion_type == SQL_COMMIT) {
                 Ok(()) => SQL_SUCCESS,
-                Err(error) => {
-                    let dsn = dbc.get_data_source_name();
-                    set_diagnostic_record(
-                        dbc,
-                        SQL_ERROR,
-                        "SQLEndTran",
-                        &error.raw_message(),
-                        SqlState::ST_HY115,
-                        &dsn,
-                    )
-                }
-            },
-            _ => {
-                let dsn = dbc.get_data_source_name();
-                set_diagnostic_record(
-                    dbc,
+                Err(error) => dbc.set_diag(
                     SQL_ERROR,
                     "SQLEndTran",
-                    "Invalid completion type.",
-                    SqlState::ST_HY012,
-                    &dsn,
-                )
-            }
+                    &error.raw_message(),
+                    SqlState::ST_HY115,
+                ),
+            },
+            _ => dbc.set_diag(
+                SQL_ERROR,
+                "SQLEndTran",
+                "Invalid completion type.",
+                SqlState::ST_HY012,
+            ),
         }
     })
 }

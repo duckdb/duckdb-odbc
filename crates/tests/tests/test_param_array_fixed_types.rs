@@ -2,31 +2,44 @@ use std::ptr::null_mut;
 
 use duckdb_odbc_tests::*;
 
+// Binds a column-wise array of a fixed-length C type: no column size, digits or buffer length.
+unsafe fn bind_input_array(
+    msg: &str,
+    hstmt: SQLHSTMT,
+    num: SQLUSMALLINT,
+    c_type: SQLSMALLINT,
+    sql_type: SQLSMALLINT,
+    values: SQLPOINTER,
+    ind: *mut SQLLEN,
+) {
+    unsafe {
+        execute_and_check!(
+            msg,
+            hstmt,
+            SQLBindParameter,
+            hstmt,
+            num,
+            SQL_PARAM_INPUT,
+            c_type,
+            sql_type,
+            0,
+            0,
+            values,
+            0,
+            ind
+        );
+    }
+}
+
 // A column-wise parameter array of fixed-length C types has to store each set's own value
 #[test]
 fn test_parameter_array_with_fixed_length_types() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
+        exec_sql(
             hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-        execute_and_check!(
-            "SQLExecDirect (CREATE TABLE)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "CREATE TABLE param_array_fixed (i INTEGER, b BIGINT, d DOUBLE, dt DATE, ts TIMESTAMP, s VARCHAR)"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "CREATE TABLE param_array_fixed (i INTEGER, b BIGINT, d DOUBLE, dt DATE, ts TIMESTAMP, s VARCHAR)",
         );
 
         const SET_COUNT: usize = 3;
@@ -78,80 +91,50 @@ fn test_parameter_array_with_fixed_length_types() {
             0
         );
 
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (INTEGER)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             1,
-            SQL_PARAM_INPUT,
             SQL_C_SLONG,
             SQL_INTEGER,
-            0,
-            0,
             i_vals.as_mut_ptr().cast(),
-            0,
-            i_ind.as_mut_ptr()
+            i_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (BIGINT)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             2,
-            SQL_PARAM_INPUT,
             SQL_C_SBIGINT,
             SQL_BIGINT,
-            0,
-            0,
             b_vals.as_mut_ptr().cast(),
-            0,
-            b_ind.as_mut_ptr()
+            b_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (DOUBLE)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             3,
-            SQL_PARAM_INPUT,
             SQL_C_DOUBLE,
             SQL_DOUBLE,
-            0,
-            0,
             d_vals.as_mut_ptr().cast(),
-            0,
-            d_ind.as_mut_ptr()
+            d_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (DATE)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             4,
-            SQL_PARAM_INPUT,
             SQL_C_TYPE_DATE,
             SQL_TYPE_DATE,
-            0,
-            0,
             dt_vals.as_mut_ptr().cast(),
-            0,
-            dt_ind.as_mut_ptr()
+            dt_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (TIMESTAMP)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             5,
-            SQL_PARAM_INPUT,
             SQL_C_TYPE_TIMESTAMP,
             SQL_TYPE_TIMESTAMP,
-            0,
-            0,
             ts_vals.as_mut_ptr().cast(),
-            0,
-            ts_ind.as_mut_ptr()
+            ts_ind.as_mut_ptr(),
         );
         execute_and_check!(
             "SQLBindParameter (VARCHAR)",
@@ -169,14 +152,9 @@ fn test_parameter_array_with_fixed_length_types() {
             s_ind.as_mut_ptr()
         );
 
-        execute_and_check!(
-            "SQLExecDirect (INSERT)",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("INSERT INTO param_array_fixed VALUES (?, ?, ?, ?, ?, ?)")
-                .as_mut_ptr(),
-            SQL_NTS
+            "INSERT INTO param_array_fixed VALUES (?, ?, ?, ?, ?, ?)",
         );
         assert_eq!(processed, SET_COUNT as SQLULEN);
 
@@ -196,18 +174,11 @@ fn test_parameter_array_with_fixed_length_types() {
             convert_to_sqlpointer(1 as SQLULEN),
             0
         );
-        execute_and_check!(
-            "SQLExecDirect (SELECT)",
+        check_query_value(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT i, b, d, dt, ts, s FROM param_array_fixed ORDER BY rowid")
-                .as_mut_ptr(),
-            SQL_NTS
+            "SELECT i, b, d, dt, ts, s FROM param_array_fixed ORDER BY rowid",
+            "10",
         );
-
-        execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
-        data_check(hstmt, 1, "10");
         data_check(hstmt, 2, "10000000000");
         data_check(hstmt, 3, "1.5");
         data_check(hstmt, 4, "2024-01-01");
@@ -230,14 +201,7 @@ fn test_parameter_array_with_fixed_length_types() {
         data_check(hstmt, 5, "2024-12-31 23:59:59");
         data_check(hstmt, 6, "ccc");
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
     disconnect_from_database(env, dbc);
 }
@@ -245,26 +209,12 @@ fn test_parameter_array_with_fixed_length_types() {
 // A parameter set whose value cannot be converted is reported as failed and not executed
 #[test]
 fn test_parameter_array_with_a_value_that_does_not_convert() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
+        exec_sql(
             hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-        execute_and_check!(
-            "SQLExecDirect (CREATE TABLE)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("CREATE TABLE param_array_invalid (i INTEGER, dt DATE)")
-                .as_mut_ptr(),
-            SQL_NTS
+            "CREATE TABLE param_array_invalid (i INTEGER, dt DATE)",
         );
 
         const SET_COUNT: usize = 4;
@@ -319,35 +269,23 @@ fn test_parameter_array_with_a_value_that_does_not_convert() {
             0
         );
         // the date is bound first: a set fails even when a later parameter of it converts
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (DATE)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             1,
-            SQL_PARAM_INPUT,
             SQL_C_TYPE_DATE,
             SQL_TYPE_DATE,
-            0,
-            0,
             dt_vals.as_mut_ptr().cast(),
-            0,
-            dt_ind.as_mut_ptr()
+            dt_ind.as_mut_ptr(),
         );
-        execute_and_check!(
+        bind_input_array(
             "SQLBindParameter (INTEGER)",
             hstmt,
-            SQLBindParameter,
-            hstmt,
             2,
-            SQL_PARAM_INPUT,
             SQL_C_SLONG,
             SQL_INTEGER,
-            0,
-            0,
             i_vals.as_mut_ptr().cast(),
-            0,
-            i_ind.as_mut_ptr()
+            i_ind.as_mut_ptr(),
         );
 
         let ret = SQLExecDirect(
@@ -388,29 +326,18 @@ fn test_parameter_array_with_a_value_that_does_not_convert() {
             null_mut(),
             0
         );
-        execute_and_check!(
-            "SQLExecDirect (SELECT)",
+        check_query_value(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT i, dt FROM param_array_invalid ORDER BY i").as_mut_ptr(),
-            SQL_NTS
+            "SELECT i, dt FROM param_array_invalid ORDER BY i",
+            "1",
         );
-        execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
-        data_check(hstmt, 1, "1");
         data_check(hstmt, 2, "2024-01-01");
         execute_and_check!("SQLFetch", hstmt, SQLFetch, hstmt);
         data_check(hstmt, 1, "3");
         data_check(hstmt, 2, "2024-03-01");
         assert_eq!(SQLFetch(hstmt), SQL_NO_DATA);
 
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        free_statement(hstmt);
     }
     disconnect_from_database(env, dbc);
 }
