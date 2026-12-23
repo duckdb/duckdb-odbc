@@ -170,7 +170,7 @@ dependencies = [
 [[package]]
 name = "duckdb-loadable-macros"
 version = "1.20100.0-beta.0"
-source = "git+https://github.com/okruitho/duckdb-rs?rev=a86f38e010fafa89766a16f6d4be1ef7f9017d07#a86f38e010fafa89766a16f6d4be1ef7f9017d07"
+source = "git+https://github.com/duckdb/duckdb-rs?rev=55a62cda5333fb08e2987f00d66a01633644e013#55a62cda5333fb08e2987f00d66a01633644e013"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -181,7 +181,7 @@ dependencies = [
 [[package]]
 name = "duckdb-neo"
 version = "0.20100.0-beta.0"
-source = "git+https://github.com/okruitho/duckdb-rs?rev=a86f38e010fafa89766a16f6d4be1ef7f9017d07#a86f38e010fafa89766a16f6d4be1ef7f9017d07"
+source = "git+https://github.com/duckdb/duckdb-rs?rev=55a62cda5333fb08e2987f00d66a01633644e013#55a62cda5333fb08e2987f00d66a01633644e013"
 dependencies = [
  "duckdb-loadable-macros",
  "jiff",
@@ -372,7 +372,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "libduckdb-sys"
 version = "1.20100.0-beta.0"
-source = "git+https://github.com/okruitho/duckdb-rs?rev=a86f38e010fafa89766a16f6d4be1ef7f9017d07#a86f38e010fafa89766a16f6d4be1ef7f9017d07"
+source = "git+https://github.com/duckdb/duckdb-rs?rev=55a62cda5333fb08e2987f00d66a01633644e013#55a62cda5333fb08e2987f00d66a01633644e013"
 dependencies = [
  "bindgen",
  "cc",
