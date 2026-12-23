@@ -12,7 +12,10 @@ fn main() {
 
     // The installer library reads the DSN entries of odbc.ini (SQLGetPrivateProfileString).
     if target_os == "windows" {
+        // odbccp32 is a static library in part, and that part needs the other two.
         println!("cargo:rustc-link-lib=odbccp32");
+        println!("cargo:rustc-link-lib=user32");
+        println!("cargo:rustc-link-lib=legacy_stdio_definitions");
     } else if unix {
         println!("cargo:rerun-if-env-changed=ODBCINST_LIB_DIR");
         println!("cargo:rerun-if-env-changed=ODBCINST_STATIC");
