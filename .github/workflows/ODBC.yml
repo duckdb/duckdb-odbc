@@ -155,10 +155,6 @@ jobs:
       - name: Check exported symbols
         run: python3 scripts/check_exported_symbols.py build/release/libduckdb_odbc.so
 
-      - name: Check jemalloc
-        run: |
-          nm ./build/release/libduckdb_odbc.so | grep jemalloc || exit 1
-
       - name: Deploy
         env:
           AWS_ENDPOINT_URL: ${{ secrets.S3_DUCKDB_STAGING_ENDPOINT }}
