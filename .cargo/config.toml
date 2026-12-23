@@ -1,9 +1,3 @@
-# DuckDB is linked from a local build until the duckdb-neo branch bundles a matching DuckDB.
-# Override with the DUCKDB_LIB_DIR / DUCKDB_INCLUDE_DIR environment variables.
-[env]
-DUCKDB_LIB_DIR = { value = "/home/ubuntu/duckdb/build/reldebug/src", force = false }
-DUCKDB_INCLUDE_DIR = { value = "/home/ubuntu/duckdb/src/include", force = false }
-
 # statically linking the C runtime on windows
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-Ctarget-feature=+crt-static"]

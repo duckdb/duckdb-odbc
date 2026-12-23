@@ -1,21 +1,13 @@
 use std::env;
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=DUCKDB_LIB_DIR");
+    println!("cargo:rerun-if-changed=build.rs");
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let unix = env::var("CARGO_CFG_UNIX").is_ok();
 
     // A driver loaded next to a driver manager must call its own SQL* functions, not the manager's.
     if target_os == "linux" {
         println!("cargo:rustc-cdylib-link-arg=-Wl,-Bsymbolic");
-    }
-
-    let bundled = env::var_os("CARGO_FEATURE_BUNDLED").is_some();
-    if unix
-        && !bundled
-        && let Ok(dir) = env::var("DUCKDB_LIB_DIR")
-    {
-        println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,{dir}");
     }
 
     // The installer library reads the DSN entries of odbc.ini (SQLGetPrivateProfileString).

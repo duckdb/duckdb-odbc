@@ -22,12 +22,8 @@ The repository is a Cargo workspace, with a `Makefile` for the common build and 
 
 ## DuckDB
 
-By default the driver links a DuckDB library built from the commit duckdb-neo targets. `.cargo/config.toml` points
-`DUCKDB_LIB_DIR` / `DUCKDB_INCLUDE_DIR` at it; set those environment variables to use another build. The driver's
-rpath points at `DUCKDB_LIB_DIR`.
-
-`make ... BUNDLED=1` (cargo feature `bundled`) compiles DuckDB into the driver instead, giving a self-contained
-library. CI builds this way.
+DuckDB is compiled into the driver from the sources bundled with duckdb-neo, so no DuckDB library is needed to build or
+run it. The duckdb-neo revision in `Cargo.toml` sets the DuckDB version. The first build compiles all of DuckDB.
 
 ## Building
 

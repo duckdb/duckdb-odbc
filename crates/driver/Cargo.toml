@@ -8,10 +8,6 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
-[features]
-# Compile DuckDB into the driver instead of linking libduckdb (needs a duckdb-neo whose bundle matches its API).
-bundled = ["duckdb-neo/bundled-json", "duckdb-neo/bundled-parquet", "duckdb-neo/bundled-icu"]
-
 [dependencies]
 duckdb-neo.workspace = true
 jiff.workspace = true

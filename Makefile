@@ -22,13 +22,6 @@ ifneq ($(RUST_TARGET),)
 	CARGO_OUTPUT_DIR:=$(CARGO_OUTPUT_DIR)/$(RUST_TARGET)
 endif
 
-# BUNDLED=1 compiles DuckDB into the driver; otherwise libduckdb is linked (see .cargo/config.toml).
-CARGO_FEATURES=
-ifneq ($(BUNDLED),)
-	CARGO_FEATURES=--features bundled
-	CARGO_BUILD_FLAGS+=$(CARGO_FEATURES)
-endif
-
 DEBUG_DRIVER=$(PROJ_DIR)build/debug/$(DRIVER_FILENAME)
 RELEASE_DRIVER=$(PROJ_DIR)build/release/$(DRIVER_FILENAME)
 
@@ -52,7 +45,7 @@ test_release: release unittest
 	DUCKDB_ODBC_DRIVER=$(RELEASE_DRIVER) cargo test --release --no-fail-fast -p duckdb_odbc_tests
 
 unittest:
-	cargo test -p duckdb_odbc -p odbc-defs $(CARGO_FEATURES)
+	cargo test -p duckdb_odbc -p odbc-defs
 
 # isql and pyodbc through the unixODBC driver manager, with private odbc.ini / odbcinst.ini files.
 ODBC_TEST_DIR=$(PROJ_DIR)build/odbc_test

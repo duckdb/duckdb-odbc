@@ -46,11 +46,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/v')) || github.run_id }}
   cancel-in-progress: true
 
-# The driver embeds DuckDB through duckdb-neo's `bundled` feature (make BUNDLED=1).
 env:
   GH_TOKEN: ${{ secrets.GH_TOKEN }}
   OVERRIDE_GIT_DESCRIBE: ${{ inputs.override_git_describe }}
-  BUNDLED: 1
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -87,7 +85,6 @@ jobs:
         run: |
           docker run                        \
           -v.:/duckdb                       \
-          -e BUNDLED                        \
           -e CARGO_HOME=/duckdb/cargo-home  \
           -e SKIP_ODBC_TESTS=${{ inputs.skip_tests }} \
           ${{ matrix.image }}               \
@@ -168,7 +165,7 @@ jobs:
       - name: Build driver
         shell: bash
         run: |
-          cargo build --release --package duckdb_odbc --features bundled --target ${{ matrix.rust_target }}
+          cargo build --release --package duckdb_odbc --target ${{ matrix.rust_target }}
           mkdir -p build/release/bin
           cp target/${{ matrix.rust_target }}/release/duckdb_odbc.dll build/release/bin/
 
@@ -201,7 +198,7 @@ jobs:
         run: |
           python ./scripts/create_ini_reg.py
           DUCKDB_ODBC_DRIVER=$PWD/build/release/bin/duckdb_odbc.dll cargo test --release -p duckdb_odbc_tests
-          cargo test --release -p duckdb_odbc -p odbc-defs --features duckdb_odbc/bundled
+          cargo test --release -p duckdb_odbc -p odbc-defs
 
       - name: Test PyODBC
         if: ${{ matrix.test && inputs.skip_tests != 'true' }}

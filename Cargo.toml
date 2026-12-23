@@ -10,8 +10,12 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+# DuckDB is compiled into the driver from the sources bundled with duckdb-neo: its revision sets the DuckDB version.
 duckdb-neo = { git = "https://github.com/okruitho/duckdb-rs", rev = "a86f38e010fafa89766a16f6d4be1ef7f9017d07", default-features = false, features = [
     "buildtime-bindgen",
+    "bundled-icu",
+    "bundled-json",
+    "bundled-parquet",
     "jiff",
 ] }
 # tz-system finds the client's time zone; tzdb-zoneinfo reads /usr/share/zoneinfo, tzdb-bundle-platform embeds the
