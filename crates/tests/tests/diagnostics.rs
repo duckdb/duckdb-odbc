@@ -4,22 +4,11 @@ use duckdb_odbc_tests::*;
 
 #[test]
 fn test_sqlgetdiagrec_returns_diagnostic_record() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // TEST 1: Execute a query that will fail and check the diagnostics
         let ret = SQLExecDirect(
             hstmt,
@@ -32,19 +21,10 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
         );
 
         // Get the diagnostics
-        let mut first_state = String::new();
-        let mut first_message = String::new();
-        access_diagnostic(&mut first_state, &mut first_message, hstmt, SQL_HANDLE_STMT);
+        let (first_state, first_message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
 
         // Get the diagnostics again to make sure they are the same
-        let mut second_state = String::new();
-        let mut second_message = String::new();
-        access_diagnostic_wide(
-            &mut second_state,
-            &mut second_message,
-            hstmt,
-            SQL_HANDLE_STMT,
-        );
+        let (second_state, second_message) = access_diagnostic_wide(hstmt, SQL_HANDLE_STMT);
 
         // SQLGetDiagRec does not change the state of the statement
         assert_eq!(first_state, second_state);
@@ -64,9 +44,7 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
         );
 
         // Get the diagnostics
-        let mut long_state = String::new();
-        let mut long_message = String::new();
-        access_diagnostic(&mut long_state, &mut long_message, hstmt, SQL_HANDLE_STMT);
+        let (long_state, long_message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
 
         assert!(!long_message.is_empty());
         assert_eq!(long_state, "42000");
@@ -79,24 +57,10 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
         );
 
         // Get the diagnostics
-        let mut first_endtran_state = String::new();
-        let mut first_endtran_message = String::new();
-        access_diagnostic(
-            &mut first_endtran_state,
-            &mut first_endtran_message,
-            dbc,
-            SQL_HANDLE_DBC,
-        );
+        let (first_endtran_state, first_endtran_message) = access_diagnostic(dbc, SQL_HANDLE_DBC);
 
         // Get the diagnostics again to make sure they are the same
-        let mut second_endtran_state = String::new();
-        let mut second_endtran_message = String::new();
-        access_diagnostic(
-            &mut second_endtran_state,
-            &mut second_endtran_message,
-            dbc,
-            SQL_HANDLE_DBC,
-        );
+        let (second_endtran_state, second_endtran_message) = access_diagnostic(dbc, SQL_HANDLE_DBC);
 
         // SQLGetDiagRec does not change the state of the connection
         assert_eq!(first_endtran_state, second_endtran_state);
@@ -117,15 +81,7 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
         assert_eq!(ret, SQL_SUCCESS_WITH_INFO);
         assert_eq!(first_endtran_message.len(), text_length as usize);
 
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -133,22 +89,11 @@ fn test_sqlgetdiagrec_returns_diagnostic_record() {
 
 #[test]
 fn test_sqlgetdiagrec_with_a_truncated_message() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // The binder error lists all candidate functions, so the message is longer than SQL_MAX_MESSAGE_LENGTH
         let ret = SQLExecDirect(
             hstmt,
@@ -300,15 +245,7 @@ fn test_sqlgetdiagrec_with_a_truncated_message() {
         );
         assert_eq!(diag_number, 1);
 
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

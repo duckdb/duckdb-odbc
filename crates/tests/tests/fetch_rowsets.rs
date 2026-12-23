@@ -21,19 +21,9 @@ fn expect_null(row: SQLLEN) -> bool {
 
 #[test]
 fn test_column_wise_block_fetch_over_several_rowsets() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         let mut v = vec![VAL_SENTINEL; ROWSET + GUARD];
         let mut v_ind = vec![IND_SENTINEL; ROWSET + GUARD];
         let mut w = vec![VAL_SENTINEL; ROWSET + GUARD];
@@ -91,14 +81,7 @@ fn test_column_wise_block_fetch_over_several_rowsets() {
             std::ptr::null_mut()
         );
 
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(QUERY).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, QUERY);
 
         let mut first: SQLLEN = 0;
         while first < TOTAL_ROWS {
@@ -127,14 +110,7 @@ fn test_column_wise_block_fetch_over_several_rowsets() {
         }
         assert_eq!(SQLFetch(hstmt), SQL_NO_DATA);
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
     disconnect_from_database(env, dbc);
 }
@@ -149,19 +125,9 @@ struct FetchRow {
 
 #[test]
 fn test_row_wise_block_fetch_over_several_rowsets() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         let sentinel_row = FetchRow {
             v: VAL_SENTINEL,
             v_ind: IND_SENTINEL,
@@ -232,14 +198,7 @@ fn test_row_wise_block_fetch_over_several_rowsets() {
             std::ptr::null_mut()
         );
 
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(QUERY).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, QUERY);
 
         let mut first: SQLLEN = 0;
         while first < TOTAL_ROWS {
@@ -267,14 +226,7 @@ fn test_row_wise_block_fetch_over_several_rowsets() {
         }
         assert_eq!(SQLFetch(hstmt), SQL_NO_DATA);
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
     disconnect_from_database(env, dbc);
 }
@@ -388,29 +340,12 @@ impl SpanningFetch {
 
 #[test]
 fn test_block_fetch_with_rowsets_spanning_result_chunks() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         let mut fetch = SpanningFetch::new();
         fetch.bind(hstmt);
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(SPANNING_QUERY).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, SPANNING_QUERY);
 
         let mut first: SQLLEN = 0;
         while first < SPANNING_TOTAL_ROWS {
@@ -420,32 +355,16 @@ fn test_block_fetch_with_rowsets_spanning_result_chunks() {
         }
         assert_eq!(SQLFetch(hstmt), SQL_NO_DATA);
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
     disconnect_from_database(env, dbc);
 }
 
 #[test]
 fn test_scrolling_with_rowsets_spanning_result_chunks() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
         execute_and_check!(
             "SQLSetStmtAttr (SQL_ATTR_CURSOR_TYPE)",
             hstmt,
@@ -458,14 +377,7 @@ fn test_scrolling_with_rowsets_spanning_result_chunks() {
 
         let mut fetch = SpanningFetch::new();
         fetch.bind(hstmt);
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(SPANNING_QUERY).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, SPANNING_QUERY);
 
         // before the start: there is no prior rowset
         assert_eq!(SQLFetchScroll(hstmt, SQL_FETCH_PRIOR, 0), SQL_NO_DATA);
@@ -507,14 +419,7 @@ fn test_scrolling_with_rowsets_spanning_result_chunks() {
         assert_eq!(SQLFetchScroll(hstmt, SQL_FETCH_ABSOLUTE, 0), SQL_NO_DATA);
         fetch.fetch_scroll(hstmt, SQL_FETCH_NEXT, 0, 0);
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
     disconnect_from_database(env, dbc);
 }

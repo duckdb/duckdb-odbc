@@ -16,51 +16,15 @@ struct Fixture {
 }
 
 fn set_up() -> Fixture {
-    let mut hstmt: SQLHSTMT = null_mut();
     let (env, dbc) = connect_to_database();
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
+    let hstmt = alloc_statement(dbc);
     Fixture { env, dbc, hstmt }
 }
 
 fn tear_down(fixture: Fixture) {
     let hstmt = fixture.hstmt;
-    unsafe {
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    free_statement(hstmt);
     disconnect_from_database(fixture.env, fixture.dbc);
-}
-
-#[track_caller]
-fn get_desc_handle(hstmt: SQLHSTMT, attribute: SQLINTEGER) -> SQLHDESC {
-    let mut desc: SQLHDESC = null_mut();
-    unsafe {
-        execute_and_check!(
-            "SQLGetStmtAttr",
-            hstmt,
-            SQLGetStmtAttr,
-            hstmt,
-            attribute,
-            (&raw mut desc).cast(),
-            0,
-            null_mut()
-        );
-    }
-    desc
 }
 
 // An integer field: the value is passed in the pointer argument itself.
@@ -79,7 +43,7 @@ fn set_desc_field_value(
             desc,
             rec_number,
             field,
-            value as SQLPOINTER,
+            convert_to_sqlpointer(value),
             0
         );
     }
@@ -106,7 +70,7 @@ fn get_desc_field<T: Default>(desc: SQLHDESC, rec_number: SQLSMALLINT, field: SQ
 
 #[track_caller]
 fn get_desc_pointer(desc: SQLHDESC, rec_number: SQLSMALLINT, field: SQLSMALLINT) -> SQLPOINTER {
-    get_desc_field::<usize>(desc, rec_number, field) as SQLPOINTER
+    convert_to_sqlpointer(get_desc_field::<usize>(desc, rec_number, field))
 }
 
 #[test]
@@ -157,14 +121,7 @@ fn sqlsetdescrec_rebinds_a_parameter() {
     let mut bound: SQLINTEGER = 1;
     let mut bound_ind: SQLLEN = 0;
     unsafe {
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT ?::INTEGER").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "SELECT ?::INTEGER");
         execute_and_check!(
             "SQLBindParameter",
             hstmt,
@@ -207,9 +164,7 @@ fn sqlsetdescrec_rebinds_a_parameter() {
     }
     data_check(hstmt, 1, "42");
 
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-    }
+    close_cursor(hstmt);
     tear_down(f);
 }
 
@@ -362,17 +317,7 @@ fn check_two_records(desc: SQLHDESC) {
 #[test]
 fn sqlcopydesc_copies_between_descriptors_of_a_connection() {
     let f = set_up();
-    let mut hstmt2: SQLHSTMT = null_mut();
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt2,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            f.dbc,
-            &mut hstmt2
-        );
-    }
+    let hstmt2 = alloc_statement(f.dbc);
     let source = get_desc_handle(f.hstmt, SQL_ATTR_APP_ROW_DESC);
     let target = get_desc_handle(hstmt2, SQL_ATTR_APP_ROW_DESC);
     fill_two_records(source);
@@ -388,40 +333,16 @@ fn sqlcopydesc_copies_between_descriptors_of_a_connection() {
     check_two_records(target);
     assert_eq!(get_desc_field::<SQLULEN>(target, 0, SQL_DESC_ARRAY_SIZE), 5);
 
-    unsafe {
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt2,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt2
-        );
-    }
+    free_statement(hstmt2);
     tear_down(f);
 }
 
 #[test]
 fn sqlcopydesc_keeps_the_allocation_type_of_the_target() {
     let f = set_up();
-    let mut hstmt2: SQLHSTMT = null_mut();
-    let mut explicit_desc: SQLHDESC = null_mut();
+    let hstmt2 = alloc_statement(f.dbc);
+    let explicit_desc = alloc_desc(f.dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt2,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            f.dbc,
-            &mut hstmt2
-        );
-        execute_and_check!(
-            "SQLAllocHandle (DESC)",
-            f.dbc,
-            SQLAllocHandle,
-            SQL_HANDLE_DESC,
-            f.dbc,
-            &mut explicit_desc
-        );
         execute_and_check!(
             "SQLSetStmtAttr (SQL_ATTR_APP_ROW_DESC)",
             f.hstmt,
@@ -432,6 +353,7 @@ fn sqlcopydesc_keeps_the_allocation_type_of_the_target() {
             0
         );
     }
+
     let source = get_desc_handle(hstmt2, SQL_ATTR_APP_ROW_DESC);
     fill_two_records(source);
 
@@ -462,13 +384,7 @@ fn sqlcopydesc_keeps_the_allocation_type_of_the_target() {
             SQL_HANDLE_DESC,
             explicit_desc
         );
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt2,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt2
-        );
+        free_statement(hstmt2);
     }
     tear_down(f);
 }
@@ -499,9 +415,7 @@ fn sqlcopydesc_rejects_an_implementation_row_descriptor_as_target() {
 
     let ret = unsafe { SQLCopyDesc(ard, ird) };
     assert_eq!(ret, SQL_ERROR);
-    let mut state = String::new();
-    let mut message = String::new();
-    access_diagnostic(&mut state, &mut message, ird, SQL_HANDLE_DESC);
+    let (state, _) = access_diagnostic(ird, SQL_HANDLE_DESC);
     assert_eq!(state, "HY016");
 
     tear_down(f);

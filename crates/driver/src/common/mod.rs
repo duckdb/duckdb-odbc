@@ -20,15 +20,6 @@ pub(crate) const IN_MEMORY_PATH: &str = ":memory:";
 //===--------------------------------------------------------------------===//
 
 pub(crate) mod string_util {
-    /// Lower-cases ASCII letters only, as DuckDB does.
-    pub(crate) fn lower(s: &str) -> String {
-        s.to_ascii_lowercase()
-    }
-
-    pub(crate) fn upper(s: &str) -> String {
-        s.to_ascii_uppercase()
-    }
-
     // Optimal string alignment distance, as DuckDB computes it for its own "did you mean" suggestions.
     fn levenshtein_distance(s1: &[u8], s2: &[u8]) -> usize {
         let (len1, len2) = (s1.len(), s2.len());
@@ -38,6 +29,7 @@ pub(crate) mod string_util {
         if len2 == 0 {
             return len1;
         }
+
         let width = len2 + 1;
         let mut dist = vec![0usize; (len1 + 1) * width];
         for i in 0..=len1 {
@@ -77,7 +69,10 @@ pub(crate) mod string_util {
                 (candidate, levenshtein_distance(compared, input_bytes))
             })
             .collect();
-        scores.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| lower(a.0).cmp(&lower(b.0))));
+        scores.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+        });
         if scores.is_empty() {
             return String::new();
         }
@@ -97,7 +92,8 @@ pub(crate) mod string_util {
         result
     }
 
-    fn is_space(c: u8) -> bool {
+    /// C's `isspace`, which also counts vertical tab (0x0b), unlike `u8::is_ascii_whitespace`.
+    pub(crate) fn is_space(c: u8) -> bool {
         matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x0b)
     }
 
@@ -265,8 +261,10 @@ impl Default for OdbcType {
     }
 }
 
-impl OdbcType {
-    pub(crate) fn new(logical_type: &LogicalType) -> OdbcResult<Self> {
+impl TryFrom<&LogicalType> for OdbcType {
+    type Error = OdbcError;
+
+    fn try_from(logical_type: &LogicalType) -> OdbcResult<Self> {
         let id = logical_type.id()?;
         let (decimal_width, decimal_scale) = if id == LogicalTypeID::Decimal {
             let signature = DecimalSignature::from_logical_type(logical_type)?;
@@ -283,7 +281,9 @@ impl OdbcType {
             physical_type_name,
         })
     }
+}
 
+impl OdbcType {
     pub(crate) fn is_unsigned(&self) -> bool {
         matches!(
             self.id,
@@ -396,25 +396,36 @@ pub(crate) fn type_id_to_string(id: LogicalTypeID) -> &'static str {
 }
 
 /// The type with the given id.
-pub(crate) fn create_type(conn: &Connection, id: LogicalTypeID) -> OdbcResult<LogicalType> {
+pub(crate) fn create_type<C: HasFactory + ?Sized>(
+    link: &C,
+    id: LogicalTypeID,
+) -> OdbcResult<LogicalType> {
     if id == LogicalTypeID::SqlNull {
         // the type of an untyped NULL is not built by id
-        return Ok(LogicalType::from_text(conn, "NULL")?);
+        return Ok(LogicalType::from_text(link, "NULL")?);
     }
-    Ok(LogicalType::create_from_id(conn, id, Parameters::None)?)
+    Ok(LogicalType::create_from_id(link, id, Parameters::None)?)
 }
 
-/// The value rendered as text, as a cast to VARCHAR does.
-pub(crate) fn value_to_string<C: HasFactory + ?Sized>(
+/// `value` cast to the type with the given id.
+pub(crate) fn cast_to<C: HasFactory + ?Sized>(
     link: &C,
     value: &Value,
+    id: LogicalTypeID,
+) -> OdbcResult<Value> {
+    let target_type = create_type(link, id)?;
+    Ok(value.cast(link, &target_type)?)
+}
+
+/// The value rendered as text: a VARCHAR as it is, any other value through `to_varchar`, its cast to VARCHAR.
+pub(crate) fn value_to_string(
+    value: &Value,
+    to_varchar: impl FnOnce(&Value) -> OdbcResult<Value>,
 ) -> OdbcResult<String> {
     if value.logical_type()?.id()? == LogicalTypeID::Varchar {
         return Ok(value.get::<String>()?.unwrap_or_default());
     }
-    let varchar = LogicalType::create_from_id(link, LogicalTypeID::Varchar, Parameters::None)?;
-    let text = value.cast(link, &varchar)?;
-    Ok(text.get::<String>()?.unwrap_or_default())
+    Ok(to_varchar(value)?.get::<String>()?.unwrap_or_default())
 }
 
 /// `bytes` as text, with DuckDB's error when they are not UTF-8.
@@ -427,14 +438,6 @@ pub(crate) fn utf8_text(bytes: &[u8]) -> OdbcResult<&str> {
 /// A VARCHAR value with the given text, which must be valid UTF-8.
 pub(crate) fn create_varchar(conn: &Connection, bytes: &[u8]) -> OdbcResult<Value> {
     Ok(utf8_text(bytes)?.value(conn)?)
-}
-
-/// A NULL value of the untyped NULL type.
-pub(crate) fn create_null(conn: &Connection) -> OdbcResult<Value> {
-    Ok(Value::null(
-        conn,
-        &create_type(conn, LogicalTypeID::SqlNull)?,
-    )?)
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@
 //! error messages. jiff does the calendar; times of day stay plain arithmetic, as DuckDB's `TIME` includes 24:00:00,
 //! which jiff's `civil::Time` does not.
 
+use odbc_defs::{SQL_DATE_STRUCT, SQL_TIME_STRUCT, SQLSMALLINT, SQLUSMALLINT};
+
 pub(crate) mod interval {
     pub(crate) const MONTHS_PER_YEAR: i32 = 12;
     pub(crate) const DAYS_PER_MONTH: i32 = 30;
@@ -32,6 +34,28 @@ pub(crate) struct TimeParts {
     pub(crate) minute: i32,
     pub(crate) second: i32,
     pub(crate) micros: i32,
+}
+
+/// The parts as an ODBC struct, each truncated to the field's width.
+impl From<DateParts> for SQL_DATE_STRUCT {
+    fn from(parts: DateParts) -> Self {
+        SQL_DATE_STRUCT {
+            year: parts.year as SQLSMALLINT,
+            month: parts.month as SQLUSMALLINT,
+            day: parts.day as SQLUSMALLINT,
+        }
+    }
+}
+
+/// The parts as an ODBC struct, each truncated to the field's width; the struct has no fraction of a second.
+impl From<TimeParts> for SQL_TIME_STRUCT {
+    fn from(parts: TimeParts) -> Self {
+        SQL_TIME_STRUCT {
+            hour: parts.hour as SQLUSMALLINT,
+            minute: parts.minute as SQLUSMALLINT,
+            second: parts.second as SQLUSMALLINT,
+        }
+    }
 }
 
 pub(crate) mod date {
@@ -83,6 +107,7 @@ pub(crate) mod date {
         if !is_valid(year, month, day) {
             return None;
         }
+
         let cycles = if JIFF_YEARS.contains(&year) {
             0
         } else {
@@ -219,11 +244,10 @@ pub(crate) mod timestamp {
     }
 
     pub(crate) fn from_datetime(days: i32, time_micros: i64) -> Result<i64, String> {
-        let parts = (date::convert(days), time::convert(time_micros));
         if !date::is_finite(days) {
             return Err("Date and time not in timestamp range".to_owned());
         }
-        try_from_parts(parts.0, parts.1)
+        try_from_parts(date::convert(days), time::convert(time_micros))
             .ok_or_else(|| "Date and time not in timestamp range".to_owned())
     }
 

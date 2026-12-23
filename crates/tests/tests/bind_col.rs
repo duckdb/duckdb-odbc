@@ -4,7 +4,6 @@ use duckdb_odbc_tests::*;
 
 #[test]
 fn test_sqlbindcol_binding_columns_to_application_buffers() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
     let mut long_value: SQLINTEGER = 0;
     let mut ind_long_value: SQLLEN = 0;
     let mut char_value = [0 as SQLCHAR; 100];
@@ -13,17 +12,8 @@ fn test_sqlbindcol_binding_columns_to_application_buffers() {
     // Connect to the database
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Bind the first column (long_value) to a long
         execute_and_check!(
             "SQLBindCol (HSTMT)",
@@ -50,15 +40,9 @@ fn test_sqlbindcol_binding_columns_to_application_buffers() {
             &raw mut ind_char_value
         );
 
-        // Execute the query
-        execute_and_check!(
-            "SQLExecDirect (HSTMT)",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT id, 'foo' || id FROM generate_series(1, 10) id(id)")
-                .as_mut_ptr(),
-            SQL_NTS
+            "SELECT id, 'foo' || id FROM generate_series(1, 10) id(id)",
         );
 
         let mut row_num = 0;
@@ -113,15 +97,7 @@ fn test_sqlbindcol_binding_columns_to_application_buffers() {
             }
         }
 
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

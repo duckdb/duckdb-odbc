@@ -10,8 +10,8 @@ use crate::handle_functions::{
 };
 use crate::handles::{OdbcHandleDbc, OdbcHandleStmt};
 use crate::odbc_utils::{
-    self, sql_pointer_to_sql_uinteger, store, store_with_length, write_if_not_null,
-    write_string_utf8, write_string_utf16,
+    self, CharType, sql_pointer_to_sql_uinteger, store, store_with_length, write_if_not_null,
+    write_text,
 };
 use crate::widechar::Utf16Conv;
 
@@ -147,12 +147,6 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
 // SQLGetConnectAttr, SQLSetConnectAttr
 //===--------------------------------------------------------------------===//
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CharType {
-    Narrow,
-    Wide,
-}
-
 // Truncates with 01004; `string_length` gets the length in characters.
 unsafe fn write_string_conn_attr(
     dbc: &mut OdbcHandleDbc,
@@ -162,45 +156,31 @@ unsafe fn write_string_conn_attr(
     buffer_length: SQLINTEGER,
     string_length: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    let dsn = dbc.get_data_source_name();
     if buffer_length < 0 {
-        return set_diagnostic_record(
-            dbc,
+        return dbc.set_diag(
             SQL_ERROR,
             "SQLGetConnectAttr",
             "Invalid string or buffer length",
             SqlState::ST_HY090,
-            &dsn,
         );
     }
     // SAFETY: the application passes a buffer of buffer_length bytes, or null.
     let (written, len) = unsafe {
-        match char_type {
-            CharType::Narrow => (
-                write_string_utf8(
-                    s.as_bytes(),
-                    character_attribute_ptr.cast(),
-                    buffer_length as usize,
-                ),
-                s.len(),
-            ),
-            CharType::Wide => {
-                let (written, utf16) =
-                    write_string_utf16(s, character_attribute_ptr.cast(), buffer_length as usize);
-                (written, utf16.len())
-            }
-        }
+        write_text(
+            s,
+            char_type,
+            character_attribute_ptr,
+            buffer_length as usize,
+        )
     };
     // SAFETY: as above.
     unsafe { write_if_not_null(string_length, len as SQLINTEGER) };
     if !character_attribute_ptr.is_null() && written < len {
-        return set_diagnostic_record(
-            dbc,
+        return dbc.set_diag(
             SQL_SUCCESS_WITH_INFO,
             "SQLGetConnectAttr",
             "String data, right truncated",
             SqlState::ST_01004,
-            &dsn,
         );
     }
     SQL_SUCCESS
@@ -276,17 +256,12 @@ unsafe fn get_connect_attr_internal(
                 );
                 SQL_SUCCESS
             }
-            _ => {
-                let dsn = dbc.get_data_source_name();
-                set_diagnostic_record(
-                    dbc,
-                    SQL_ERROR,
-                    "SQLGetConnectAttr",
-                    "Attribute not supported.",
-                    SqlState::ST_HY092,
-                    &dsn,
-                )
-            }
+            _ => dbc.set_diag(
+                SQL_ERROR,
+                "SQLGetConnectAttr",
+                "Attribute not supported.",
+                SqlState::ST_HY092,
+            ),
         }
     }
 }
@@ -373,19 +348,16 @@ unsafe fn set_connect_attr_internal(
     }
     // SAFETY: the application passes its handle.
     let dbc = try_handle!(unsafe { convert_connection(connection_handle) });
-    let dsn = dbc.get_data_source_name();
     let value = value_ptr as usize;
     match attribute {
         SQL_ATTR_AUTOCOMMIT => {
             if value == SQL_AUTOCOMMIT_ON as usize || value == SQL_AUTOCOMMIT_OFF as usize {
                 if let Err(error) = dbc.set_auto_commit(value == SQL_AUTOCOMMIT_ON as usize) {
-                    return set_diagnostic_record(
-                        dbc,
+                    return dbc.set_diag(
                         SQL_ERROR,
                         "SQLSetConnectAttr",
                         &error.raw_message(),
                         SqlState::ST_HY000,
-                        &dsn,
                     );
                 }
             } else if value == SQL_ATTR_METADATA_ID as usize {
@@ -403,57 +375,47 @@ unsafe fn set_connect_attr_internal(
                 dbc.sql_attr_access_mode = SQL_MODE_READ_ONLY;
                 SQL_SUCCESS
             }
-            _ => set_diagnostic_record(
-                dbc,
+            _ => dbc.set_diag(
                 SQL_ERROR,
                 "SQLSetConnectAttr",
                 "Invalid access mode.",
                 SqlState::ST_HY024,
-                &dsn,
             ),
         },
         SQL_ATTR_ASYNC_DBC_EVENT
         | SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE
         | SQL_ATTR_ASYNC_DBC_PCALLBACK
         | SQL_ATTR_ASYNC_DBC_PCONTEXT
-        | SQL_ATTR_ASYNC_ENABLE => set_diagnostic_record(
-            dbc,
+        | SQL_ATTR_ASYNC_ENABLE => dbc.set_diag(
             SQL_ERROR,
             "SQLSetConnectAttr",
             "DuckDB does not support asynchronous events.",
             SqlState::ST_HY024,
-            &dsn,
         ),
-        SQL_ATTR_AUTO_IPD | SQL_ATTR_CONNECTION_DEAD => set_diagnostic_record(
-            dbc,
+        SQL_ATTR_AUTO_IPD | SQL_ATTR_CONNECTION_DEAD => dbc.set_diag(
             SQL_ERROR,
             "SQLSetConnectAttr",
             "Read-only attribute.",
             SqlState::ST_HY092,
-            &dsn,
         ),
         SQL_ATTR_CONNECTION_TIMEOUT => SQL_SUCCESS,
         SQL_ATTR_CURRENT_CATALOG => {
             if dbc.conn.is_some() {
-                return set_diagnostic_record(
-                    dbc,
+                return dbc.set_diag(
                     SQL_ERROR,
                     "SQLSetConnectAttr",
                     "Connection already established, the database name could not be set.",
                     SqlState::ST_01S00,
-                    &dsn,
                 );
             }
             // SAFETY: the application passes the catalog name.
             match unsafe { set_current_catalog(dbc, value_ptr, string_length, char_type) } {
                 Ok(()) => SQL_SUCCESS,
-                Err(error) => set_diagnostic_record(
-                    dbc,
+                Err(error) => dbc.set_diag(
                     SQL_ERROR,
                     "SQLSetConnectAttr",
                     error.message(),
                     SqlState::ST_HY000,
-                    &dsn,
                 ),
             }
         }
@@ -466,13 +428,11 @@ unsafe fn set_connect_attr_internal(
         | SQL_ATTR_TRANSLATE_LIB
         | SQL_ATTR_TRANSLATE_OPTION
         | SQL_ATTR_TXN_ISOLATION => SQL_SUCCESS,
-        _ => set_diagnostic_record(
-            dbc,
+        _ => dbc.set_diag(
             SQL_SUCCESS_WITH_INFO,
             "SQLSetConnectAttr",
             &format!("Option value changed:{attribute}"),
             SqlState::ST_01S02,
-            &dsn,
         ),
     }
 }
@@ -551,37 +511,39 @@ unsafe fn get_stmt_attr_internal(
             | SQL_ATTR_IMP_ROW_DESC => {
                 write_if_not_null(string_length_ptr, SQL_IS_POINTER);
                 let desc: *mut OdbcHandleDesc = match attribute {
-                    SQL_ATTR_APP_PARAM_DESC => hstmt.param_desc.get_apd(),
-                    SQL_ATTR_IMP_PARAM_DESC => hstmt.param_desc.get_ipd(),
-                    SQL_ATTR_APP_ROW_DESC => hstmt.row_desc.get_ard(),
-                    _ => hstmt.row_desc.get_ird(),
+                    SQL_ATTR_APP_PARAM_DESC => hstmt.param_desc.descs.cur_app_ptr(),
+                    SQL_ATTR_IMP_PARAM_DESC => hstmt.param_desc.descs.imp_ptr(),
+                    SQL_ATTR_APP_ROW_DESC => hstmt.row_desc.cur_app_ptr(),
+                    _ => hstmt.row_desc.imp_ptr(),
                 };
                 store::<SQLHDESC>(value_ptr, desc.cast());
             }
             SQL_ATTR_PARAM_BIND_OFFSET_PTR => {
                 store(value_ptr, hstmt.param_desc.get_bind_offset_ptr())
             }
-            SQL_ATTR_PARAM_BIND_TYPE => {
-                store(value_ptr, hstmt.param_desc.apd().header.sql_desc_bind_type)
-            }
+            SQL_ATTR_PARAM_BIND_TYPE => store(
+                value_ptr,
+                hstmt.param_desc.descs.app().header.sql_desc_bind_type,
+            ),
             SQL_ATTR_PARAMS_PROCESSED_PTR => {
                 store(value_ptr, hstmt.param_desc.get_param_processed_ptr())
             }
-            SQL_ATTR_PARAMSET_SIZE => {
-                store(value_ptr, hstmt.param_desc.apd().header.sql_desc_array_size)
-            }
+            SQL_ATTR_PARAMSET_SIZE => store(
+                value_ptr,
+                hstmt.param_desc.descs.app().header.sql_desc_array_size,
+            ),
             SQL_ATTR_ROW_ARRAY_SIZE => {
-                store(value_ptr, hstmt.row_desc.ard().header.sql_desc_array_size)
+                store(value_ptr, hstmt.row_desc.app().header.sql_desc_array_size)
             }
             SQL_ATTR_ROWS_FETCHED_PTR => store(value_ptr, hstmt.rows_fetched_ptr),
             // a row-wise binding orientation: the bind type is the size of a row
             SQL_ATTR_ROW_BIND_TYPE => store(
                 value_ptr,
-                hstmt.row_desc.ard().header.sql_desc_bind_type as SQLULEN,
+                hstmt.row_desc.app().header.sql_desc_bind_type as SQLULEN,
             ),
             SQL_ATTR_ROW_STATUS_PTR => store(
                 value_ptr,
-                hstmt.row_desc.ird().header.sql_desc_array_status_ptr,
+                hstmt.row_desc.imp().header.sql_desc_array_status_ptr,
             ),
             SQL_ATTR_CURSOR_TYPE => store(value_ptr, hstmt.odbc_fetcher.cursor_type),
             SQL_ATTR_CONCURRENCY => store(value_ptr, SQL_CONCUR_LOCK),
@@ -639,9 +601,9 @@ unsafe fn set_app_desc(
 ) -> SQLRETURN {
     let restores_implicit = desc.is_null()
         || if attribute == SQL_ATTR_APP_ROW_DESC {
-            std::ptr::eq(desc, hstmt.row_desc.ard())
+            std::ptr::eq(desc, hstmt.row_desc.app())
         } else {
-            std::ptr::eq(desc, hstmt.param_desc.apd())
+            std::ptr::eq(desc, hstmt.param_desc.descs.app())
         };
     if !restores_implicit {
         // SAFETY: guaranteed by the caller.
@@ -675,9 +637,9 @@ unsafe fn set_app_desc(
     // SAFETY: desc is null, the implicit descriptor or a live explicit descriptor of the connection.
     unsafe {
         if attribute == SQL_ATTR_APP_ROW_DESC {
-            hstmt.row_desc.set_current_ard(desc);
+            hstmt.row_desc.set_current_app(desc);
         } else {
-            hstmt.param_desc.set_current_apd(desc);
+            hstmt.param_desc.descs.set_current_app(desc);
         }
     }
     SQL_SUCCESS
@@ -692,10 +654,12 @@ unsafe fn set_stmt_attr_internal(
     let hstmt = try_handle!(unsafe { convert_hstmt(statement_handle) });
     let value = value_ptr as SQLULEN;
     match attribute {
-        SQL_ATTR_PARAMSET_SIZE => hstmt.param_desc.apd_mut().header.sql_desc_array_size = value,
+        SQL_ATTR_PARAMSET_SIZE => {
+            hstmt.param_desc.descs.app_mut().header.sql_desc_array_size = value
+        }
         SQL_ATTR_PARAM_BIND_TYPE => {
             if !value_ptr.is_null() {
-                hstmt.param_desc.apd_mut().header.sql_desc_bind_type = value as SQLINTEGER;
+                hstmt.param_desc.descs.app_mut().header.sql_desc_bind_type = value as SQLINTEGER;
             }
         }
         SQL_ATTR_PARAMS_PROCESSED_PTR => hstmt.param_desc.set_param_processed_ptr(value_ptr.cast()),
@@ -703,22 +667,22 @@ unsafe fn set_stmt_attr_internal(
         SQL_ATTR_ROW_ARRAY_SIZE => {
             if !value_ptr.is_null() {
                 // this field of the ARD can also be set with SQLSetDescField
-                hstmt.row_desc.ard_mut().header.sql_desc_array_size = value;
+                hstmt.row_desc.app_mut().header.sql_desc_array_size = value;
             }
         }
         SQL_ATTR_ROWS_FETCHED_PTR => {
             hstmt.rows_fetched_ptr = value_ptr.cast();
-            hstmt.row_desc.ird_mut().header.sql_desc_rows_processed_ptr = value_ptr.cast();
+            hstmt.row_desc.imp_mut().header.sql_desc_rows_processed_ptr = value_ptr.cast();
         }
         SQL_ATTR_ROW_BIND_TYPE => {
             // SQL_BIND_BY_COLUMN is 0, a null pointer, which is refused
             if value_ptr.is_null() {
                 return SQL_ERROR;
             }
-            hstmt.row_desc.ard_mut().header.sql_desc_bind_type = value as SQLLEN as SQLINTEGER;
+            hstmt.row_desc.app_mut().header.sql_desc_bind_type = value as SQLLEN as SQLINTEGER;
         }
         SQL_ATTR_ROW_STATUS_PTR => {
-            hstmt.row_desc.ird_mut().header.sql_desc_array_status_ptr = value_ptr.cast()
+            hstmt.row_desc.imp_mut().header.sql_desc_array_status_ptr = value_ptr.cast()
         }
         SQL_ATTR_CURSOR_TYPE => hstmt.odbc_fetcher.cursor_type = value,
         SQL_ATTR_APP_ROW_DESC | SQL_ATTR_APP_PARAM_DESC => {

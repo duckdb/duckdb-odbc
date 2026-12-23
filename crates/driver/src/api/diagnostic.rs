@@ -1,16 +1,10 @@
 use odbc_defs::*;
 
-use crate::diagnostic::OdbcDiagnostic;
+use crate::diagnostic::{DiagRecord, OdbcDiagnostic};
 use crate::entry::guarded_on;
 use crate::handle_functions::{convert_handle, try_handle};
 use crate::handles::{OdbcHandle, OdbcHandleType};
-use crate::odbc_utils::{store, write_if_not_null, write_string_utf8, write_string_utf16};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CharType {
-    Narrow,
-    Wide,
-}
+use crate::odbc_utils::{CharType, store, write_if_not_null, write_string_utf8, write_text};
 
 // `string_length` gets the length in characters; SQL_SUCCESS_WITH_INFO when truncated.
 unsafe fn write_string_diag(
@@ -25,21 +19,12 @@ unsafe fn write_string_diag(
     }
     // SAFETY: the application passes a buffer of buffer_length bytes, or null, and a writable length or null.
     unsafe {
-        let (written, len) = match char_type {
-            CharType::Narrow => (
-                write_string_utf8(
-                    s.as_bytes(),
-                    character_attribute_ptr.cast(),
-                    buffer_length as usize,
-                ),
-                s.len(),
-            ),
-            CharType::Wide => {
-                let (written, utf16) =
-                    write_string_utf16(s, character_attribute_ptr.cast(), buffer_length as usize);
-                (written, utf16.len())
-            }
-        };
+        let (written, len) = write_text(
+            s,
+            char_type,
+            character_attribute_ptr,
+            buffer_length as usize,
+        );
         write_if_not_null(string_length, len as SQLSMALLINT);
         if !character_attribute_ptr.is_null() && written < len {
             return SQL_SUCCESS_WITH_INFO;
@@ -59,10 +44,7 @@ unsafe fn get_diag_field_internal(
     string_length_ptr: *mut SQLSMALLINT,
     char_type: CharType,
 ) -> SQLRETURN {
-    if !matches!(
-        handle_type,
-        SQL_HANDLE_ENV | SQL_HANDLE_DBC | SQL_HANDLE_STMT | SQL_HANDLE_DESC
-    ) {
+    if OdbcHandleType::try_from(handle_type).is_err() {
         return SQL_ERROR;
     }
     // SAFETY: the application passes its handle and a buffer for the field.
@@ -80,21 +62,63 @@ unsafe fn get_diag_field_internal(
             )
         };
 
-        // diag header fields
-        match diag_identifier {
+        if let Some(ret) = header_field(
+            diagnostic,
+            is_stmt,
+            diag_identifier,
+            diag_info_ptr,
+            write_string,
+        ) {
+            return ret;
+        }
+
+        // verify identifier and record index
+        if !OdbcDiagnostic::is_diag_record_field(diag_identifier) || rec_number <= 0 {
+            return SQL_ERROR;
+        }
+
+        let rec_idx = SQLINTEGER::from(rec_number - 1);
+        if !diagnostic.verify_record_index(rec_idx) {
+            return SQL_ERROR;
+        }
+
+        let rec_idx = rec_idx as usize;
+        let diag_record = &diagnostic.diag_records[rec_idx];
+
+        record_field(
+            diag_record,
+            is_stmt,
+            diag_identifier,
+            diag_info_ptr,
+            write_string,
+        )
+    }
+}
+
+// None for a record field.
+unsafe fn header_field(
+    diagnostic: &OdbcDiagnostic,
+    is_stmt: bool,
+    diag_identifier: SQLSMALLINT,
+    diag_info_ptr: SQLPOINTER,
+    write_string: impl Fn(&str) -> SQLRETURN,
+) -> Option<SQLRETURN> {
+    // SAFETY: the application passes a buffer for the field.
+    unsafe {
+        let ret = match diag_identifier {
             SQL_DIAG_CURSOR_ROW_COUNT if is_stmt => {
                 store(diag_info_ptr, diagnostic.header.sql_diag_cursor_row_count);
-                return SQL_SUCCESS;
+                SQL_SUCCESS
             }
             SQL_DIAG_DYNAMIC_FUNCTION if is_stmt => {
-                return write_string(diagnostic.get_diag_dynamic_function());
+                write_string(diagnostic.get_diag_dynamic_function())
             }
             SQL_DIAG_DYNAMIC_FUNCTION_CODE if is_stmt => {
                 store(
                     diag_info_ptr,
                     diagnostic.header.sql_diag_dynamic_function_code,
                 );
-                return SQL_SUCCESS;
+                SQL_SUCCESS
             }
             // these fields are available only for statement handles
             SQL_DIAG_CURSOR_ROW_COUNT
@@ -103,15 +127,15 @@ unsafe fn get_diag_field_internal(
             | SQL_DIAG_ROW_COUNT
                 if !is_stmt =>
             {
-                return SQL_ERROR;
+                SQL_ERROR
             }
             SQL_DIAG_NUMBER => {
-                store(diag_info_ptr, diagnostic.get_total_records() as SQLINTEGER);
-                return SQL_SUCCESS;
+                store(diag_info_ptr, diagnostic.diag_records.len() as SQLINTEGER);
+                SQL_SUCCESS
             }
             SQL_DIAG_RETURNCODE => {
                 store(diag_info_ptr, diagnostic.header.sql_diag_return_code);
-                return SQL_SUCCESS;
+                SQL_SUCCESS
             }
             SQL_DIAG_ROW_COUNT => {
                 // the return code, not a row count
@@ -119,25 +143,25 @@ unsafe fn get_diag_field_internal(
                     diag_info_ptr,
                     diagnostic.header.sql_diag_return_code as SQLLEN,
                 );
-                return SQL_SUCCESS;
+                SQL_SUCCESS
             }
-            _ => {}
-        }
+            _ => return None,
+        };
+        Some(ret)
+    }
+}
 
-        // verify identifier and record index
-        if !OdbcDiagnostic::is_diag_record_field(diag_identifier) || rec_number <= 0 {
-            return SQL_ERROR;
-        }
-        let rec_idx = SQLINTEGER::from(rec_number - 1);
-        if !diagnostic.verify_record_index(rec_idx) {
-            return SQL_ERROR;
-        }
-        let rec_idx = rec_idx as usize;
-        let diag_record = &diagnostic.diag_records[rec_idx];
-
-        // diag record fields
+unsafe fn record_field(
+    diag_record: &DiagRecord,
+    is_stmt: bool,
+    diag_identifier: SQLSMALLINT,
+    diag_info_ptr: SQLPOINTER,
+    write_string: impl Fn(&str) -> SQLRETURN,
+) -> SQLRETURN {
+    // SAFETY: the application passes a buffer for the field.
+    unsafe {
         match diag_identifier {
-            SQL_DIAG_CLASS_ORIGIN => write_string(diagnostic.get_diag_class_origin(rec_idx)),
+            SQL_DIAG_CLASS_ORIGIN => write_string(diag_record.class_origin()),
             SQL_DIAG_COLUMN_NUMBER => {
                 if !is_stmt {
                     return SQL_ERROR;
@@ -160,8 +184,8 @@ unsafe fn get_diag_field_internal(
                 SQL_SUCCESS
             }
             SQL_DIAG_SERVER_NAME => write_string(&diag_record.sql_diag_server_name),
-            SQL_DIAG_SQLSTATE => write_string(&diag_record.sql_diag_sqlstate),
-            SQL_DIAG_SUBCLASS_ORIGIN => write_string(diagnostic.get_diag_subclass_origin(rec_idx)),
+            SQL_DIAG_SQLSTATE => write_string(diag_record.sql_diag_sqlstate.code()),
+            SQL_DIAG_SUBCLASS_ORIGIN => write_string(diag_record.subclass_origin()),
             _ => SQL_ERROR,
         }
     }
@@ -296,12 +320,8 @@ unsafe fn get_diag_rec_internal(
                 text_length_ptr,
             )
         };
-        let target_type = match handle_type {
-            SQL_HANDLE_ENV => OdbcHandleType::Env,
-            SQL_HANDLE_DBC => OdbcHandleType::Dbc,
-            SQL_HANDLE_STMT => OdbcHandleType::Stmt,
-            SQL_HANDLE_DESC => OdbcHandleType::Desc,
-            _ => return SQL_INVALID_HANDLE,
+        let Ok(target_type) = OdbcHandleType::try_from(handle_type) else {
+            return SQL_INVALID_HANDLE;
         };
         if hdl.handle_type != target_type {
             write_message(&format!(
@@ -320,14 +340,16 @@ unsafe fn get_diag_rec_internal(
             write_message("Buffer length is negative");
             return SQL_SUCCESS;
         }
+
         let diagnostic = &hdl.odbc_diagnostic;
-        if rec_number as usize > diagnostic.get_total_records() {
+        if rec_number as usize > diagnostic.diag_records.len() {
             return SQL_NO_DATA;
         }
+
         let diag_record = &diagnostic.diag_records[rec_number as usize - 1];
         if !sql_state.is_null() {
             write_string_with_len_in_chars(
-                &diag_record.sql_diag_sqlstate,
+                diag_record.sql_diag_sqlstate.code(),
                 char_type,
                 sql_state,
                 6,

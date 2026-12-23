@@ -2,34 +2,6 @@ use std::ptr::null_mut;
 
 use duckdb_odbc_tests::*;
 
-fn alloc_statement(dbc: SQLHANDLE) -> SQLHSTMT {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
-    hstmt
-}
-
-fn free_statement(hstmt: SQLHSTMT) {
-    unsafe {
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
-}
-
 // A query with 1600 columns
 fn wide_query() -> String {
     let columns: Vec<String> = (1..1600).map(|i: i32| i.to_string()).collect();
@@ -56,13 +28,7 @@ fn check_union_rows(hstmt: SQLHSTMT) {
         );
         data_check(hstmt, 1, "2");
 
-        execute_and_check!(
-            "SQLFreeStmt (SQL_CLOSE)",
-            hstmt,
-            SQLFreeStmt,
-            hstmt,
-            SQL_CLOSE
-        );
+        close_cursor(hstmt);
     }
 }
 
@@ -80,31 +46,13 @@ fn test_select_statement() {
     let (env, dbc) = connect_to_database();
     let hstmt = alloc_statement(dbc);
 
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirect (SELECT 1 UNION ALL SELECT 2)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT 1 UNION ALL SELECT 2").as_mut_ptr(),
-            SQL_NTS
-        );
-    }
+    exec_sql(hstmt, "SELECT 1 UNION ALL SELECT 2");
     check_union_rows(hstmt);
 
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirect (SELECT 1600 columns)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(&wide_query()).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
+    exec_sql(hstmt, &wide_query());
     check_wide_row(hstmt);
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -113,31 +61,13 @@ fn test_select_statement_wide() {
     let (env, dbc) = connect_to_database();
     let hstmt = alloc_statement(dbc);
 
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirectW (SELECT 1 UNION ALL SELECT 2)",
-            hstmt,
-            SQLExecDirectW,
-            hstmt,
-            convert_to_sqlwchar_nts("SELECT 1 UNION ALL SELECT 2").as_mut_ptr(),
-            SQL_NTS
-        );
-    }
+    exec_sql_wide(hstmt, "SELECT 1 UNION ALL SELECT 2");
     check_union_rows(hstmt);
 
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirectW (SELECT 1600 columns)",
-            hstmt,
-            SQLExecDirectW,
-            hstmt,
-            convert_to_sqlwchar_nts(&wide_query()).as_mut_ptr(),
-            SQL_NTS
-        );
-    }
+    exec_sql_wide(hstmt, &wide_query());
     check_wide_row(hstmt);
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -149,33 +79,23 @@ fn test_empty_string() {
     let empty_queries = ["", " --", "/* I am a comment */"];
     for query in empty_queries {
         unsafe {
-            execute_and_check!(
-                "SQLExecDirect (empty string)",
-                hstmt,
-                SQLExecDirect,
-                hstmt,
-                convert_to_sqlchar(query).as_mut_ptr(),
-                SQL_NTS
-            );
+            exec_sql(hstmt, query);
             let ret = SQLFetch(hstmt);
             assert_eq!(ret, SQL_ERROR);
         }
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+
+        let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "HY000");
         assert!(message.contains("No statement found"), "{message}");
 
         let ret = unsafe { SQLPrepare(hstmt, convert_to_sqlchar(query).as_mut_ptr(), SQL_NTS) };
         assert_eq!(ret, SQL_ERROR);
-        let mut state = String::new();
-        let mut message = String::new();
-        access_diagnostic(&mut state, &mut message, hstmt, SQL_HANDLE_STMT);
+        let (state, message) = access_diagnostic(hstmt, SQL_HANDLE_STMT);
         assert_eq!(state, "42000");
         assert!(message.contains("No statement to prepare"), "{message}");
     }
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -221,19 +141,10 @@ fn test_variant() {
     let (env, dbc) = connect_to_database();
     let hstmt = alloc_statement(dbc);
 
-    unsafe {
-        execute_and_check!(
-            "SQLExecDirect (VARIANT)",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT 'foo'::VARCHAR::VARIANT AS col1, NULL::VARIANT AS col2, 42::INTEGER::VARIANT AS col3"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
-        );
-    }
+    exec_sql(
+        hstmt,
+        "SELECT 'foo'::VARCHAR::VARIANT AS col1, NULL::VARIANT AS col2, 42::INTEGER::VARIANT AS col3",
+    );
 
     assert_eq!(concise_type(hstmt, 3), SQL_VARCHAR as SQLLEN);
 
@@ -265,7 +176,7 @@ fn test_variant() {
     }
     assert_eq!(fetched, 42);
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }
 
@@ -288,6 +199,6 @@ fn test_core_geometry() {
     get_char_data(hstmt, 1, &mut len);
     assert_eq!(len, 17);
 
-    free_statement(hstmt);
+    close_and_free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }

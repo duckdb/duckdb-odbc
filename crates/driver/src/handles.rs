@@ -16,6 +16,7 @@
 //! once. SQLCancel is the exception: it may be called from another thread while the statement runs, and only reads
 //! the connection's interrupt handle.
 
+use std::cell::RefCell;
 use std::ptr::{NonNull, null_mut};
 
 use duckdb_neo::{
@@ -23,22 +24,21 @@ use duckdb_neo::{
     connection::{Connection, InterruptHandle},
     error::DuckDBError,
     instance::Instance,
+    logical_type::{LogicalType, LogicalTypeID},
     query_result::{QueryResult, ResultType, StatementType},
     statement::{PreparedStatement, Statement},
     value::Value,
 };
 use odbc_defs::*;
 
-use crate::api_info;
-use crate::common::{OdbcResult, OdbcType};
-use crate::descriptor::{DescRecord, OdbcHandleDesc};
+use crate::common::{self, OdbcResult, OdbcType, create_type};
+use crate::descriptor::{DescriptorPair, OdbcHandleDesc};
 use crate::diagnostic::{OdbcDiagnostic, SqlState};
 use crate::handle_functions::set_diagnostic_record;
 use crate::neo_ext;
 use crate::odbc_fetch::OdbcFetch;
 use crate::odbc_utils;
 use crate::parameter_descriptor::ParameterDescriptor;
-use crate::row_descriptor::RowDescriptor;
 
 // Marks a live handle; cleared when the handle is freed.
 const HANDLE_MAGIC: u32 = 0x4455_4B4F;
@@ -52,8 +52,10 @@ pub(crate) enum OdbcHandleType {
     Desc,
 }
 
-impl OdbcHandleType {
-    fn from_tag(tag: u8) -> Option<Self> {
+impl TryFrom<u8> for OdbcHandleType {
+    type Error = ();
+
+    fn try_from(tag: u8) -> Result<Self, ()> {
         [
             OdbcHandleType::Env,
             OdbcHandleType::Dbc,
@@ -62,8 +64,25 @@ impl OdbcHandleType {
         ]
         .into_iter()
         .find(|handle_type| *handle_type as u8 == tag)
+        .ok_or(())
     }
+}
 
+impl TryFrom<SQLSMALLINT> for OdbcHandleType {
+    type Error = ();
+
+    fn try_from(handle_type: SQLSMALLINT) -> Result<Self, ()> {
+        match handle_type {
+            SQL_HANDLE_ENV => Ok(OdbcHandleType::Env),
+            SQL_HANDLE_DBC => Ok(OdbcHandleType::Dbc),
+            SQL_HANDLE_STMT => Ok(OdbcHandleType::Stmt),
+            SQL_HANDLE_DESC => Ok(OdbcHandleType::Desc),
+            _ => Err(()),
+        }
+    }
+}
+
+impl OdbcHandleType {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             OdbcHandleType::Env => "ENV",
@@ -109,7 +128,7 @@ impl OdbcHandle {
         if magic != HANDLE_MAGIC {
             return None;
         }
-        OdbcHandleType::from_tag(tag)
+        OdbcHandleType::try_from(tag).ok()
     }
 }
 
@@ -231,6 +250,7 @@ impl OdbcHandleDbc {
             let stmt = unsafe { &mut *stmt };
             stmt.close();
             stmt.stmt = None;
+            stmt.cast_types.get_mut().clear();
         }
         self.interrupt = None;
         self.conn = None;
@@ -260,11 +280,11 @@ impl OdbcHandleDbc {
         for &stmt in &self.vec_stmt_ref {
             // SAFETY: as in close_connection.
             let stmt = unsafe { &mut *stmt };
-            if stmt.param_desc.get_apd() == old_desc {
-                stmt.param_desc.reset_current_apd();
+            if stmt.param_desc.descs.cur_app_ptr() == old_desc {
+                stmt.param_desc.descs.reset_current_app();
             }
-            if stmt.row_desc.get_ard() == old_desc {
-                stmt.row_desc.reset_current_ard();
+            if stmt.row_desc.cur_app_ptr() == old_desc {
+                stmt.row_desc.reset_current_app();
             }
         }
     }
@@ -275,12 +295,20 @@ impl OdbcHandleDbc {
         }
     }
 
-    pub(crate) fn get_database_name(&self) -> String {
-        self.sql_attr_current_catalog.clone()
-    }
-
     pub(crate) fn get_data_source_name(&self) -> String {
         self.dsn.clone()
+    }
+
+    /// Adds a diagnostic record with the data source name of the connection and returns `ret`.
+    pub(crate) fn set_diag(
+        &mut self,
+        ret: SQLRETURN,
+        component: &str,
+        msg: &str,
+        sqlstate: SqlState,
+    ) -> SQLRETURN {
+        let data_source = self.get_data_source_name();
+        set_diagnostic_record(self, ret, component, msg, sqlstate, &data_source)
     }
 
     /// Executes a statement on the connection for the driver itself, discarding any result.
@@ -460,6 +488,7 @@ impl OdbcPreparedStatement {
         if let Some(prepared) = &self.prepared {
             return Ok(prepared.execute(Parameters::Positional(&refs))?);
         }
+
         let statement = self.statement.as_ref().ok_or("No statement to execute")?;
         Ok(statement.query(conn, Parameters::Positional(&refs))?)
     }
@@ -489,7 +518,9 @@ pub(crate) struct OdbcHandleStmt {
 
     pub(crate) odbc_fetcher: OdbcFetch,
     pub(crate) param_desc: ParameterDescriptor,
-    pub(crate) row_desc: RowDescriptor,
+    /// The ARD (application) and IRD (implementation) descriptors.
+    pub(crate) row_desc: DescriptorPair,
+    cast_types: RefCell<Vec<(LogicalTypeID, LogicalType)>>,
 }
 
 impl AsOdbcHandle for OdbcHandleStmt {
@@ -521,11 +552,12 @@ impl OdbcHandleStmt {
             client_attrs: OdbcStmtClientAttrs::default(),
             odbc_fetcher: OdbcFetch::new(),
             param_desc: ParameterDescriptor::new(dbc),
-            row_desc: RowDescriptor::new(dbc),
+            row_desc: DescriptorPair::new(dbc),
+            cast_types: RefCell::default(),
         }));
         // SAFETY: stmt was just allocated, dbc is live.
         unsafe {
-            (*stmt).row_desc.ird_mut().stmt = stmt;
+            (*stmt).row_desc.imp_mut().stmt = stmt;
             (*dbc).vec_stmt_ref.push(stmt);
         }
         stmt
@@ -548,8 +580,33 @@ impl OdbcHandleStmt {
         unsafe { neo_ext::detach_connection(self.dbc().connection()) }
     }
 
-    pub(crate) fn data_source_name(&self) -> String {
-        self.dbc().get_data_source_name()
+    /// `value` cast to the type with the given id; the statement keeps the type for its next values.
+    pub(crate) fn cast(&self, value: &Value, id: LogicalTypeID) -> OdbcResult<Value> {
+        let conn = self.dbc().connection();
+        let mut types = self.cast_types.borrow_mut();
+        let target = match types.iter().position(|(cached, _)| *cached == id) {
+            Some(pos) => &types[pos].1,
+            None => {
+                types.push((id, create_type(conn, id)?));
+                &types[types.len() - 1].1
+            }
+        };
+        Ok(value.cast(conn, target)?)
+    }
+
+    /// The value rendered as text, as a cast to VARCHAR does.
+    pub(crate) fn value_to_string(&self, value: &Value) -> OdbcResult<String> {
+        common::value_to_string(value, |value| self.cast(value, LogicalTypeID::Varchar))
+    }
+
+    /// A NULL value of the untyped NULL type. Its type is built from text for every value: that runs in the
+    /// connection's transaction, so it fails once the transaction is aborted.
+    pub(crate) fn null_value(&self) -> OdbcResult<Value> {
+        let conn = self.dbc().connection();
+        Ok(Value::null(
+            conn,
+            &create_type(conn, LogicalTypeID::SqlNull)?,
+        )?)
     }
 
     /// Adds a diagnostic record with the data source name of the connection and returns `ret`.
@@ -560,15 +617,20 @@ impl OdbcHandleStmt {
         msg: &str,
         sqlstate: SqlState,
     ) -> SQLRETURN {
-        let data_source = self.data_source_name();
+        let data_source = self.dbc().get_data_source_name();
         set_diagnostic_record(self, ret, component, msg, sqlstate, &data_source)
+    }
+
+    /// Forgets the result of the last execution.
+    pub(crate) fn clear_result(&mut self) {
+        self.has_result = false;
+        self.result_error.clear();
+        self.odbc_fetcher.clear_chunks();
     }
 
     pub(crate) fn close(&mut self) {
         self.open = false;
-        self.has_result = false;
-        self.result_error.clear();
-        self.odbc_fetcher.clear_chunks();
+        self.clear_result();
         // the parameter values can be reused after
         self.param_desc.reset();
     }
@@ -582,6 +644,7 @@ impl OdbcHandleStmt {
         if self.has_result {
             return self.result_type == ResultType::QueryResult;
         }
+
         let Some(stmt) = &self.stmt else {
             return false;
         };
@@ -606,68 +669,9 @@ impl OdbcHandleStmt {
             .map_or(StatementType::Invalid, |stmt| stmt.statement_type)
     }
 
-    /// Describes the result columns in the IRD.
-    pub(crate) fn fill_ird(&mut self, types: &[OdbcType], names: &[String]) {
-        let ird = self.row_desc.ird_mut();
-        ird.reset();
-        ird.header.sql_desc_count = 0;
-        for (col_type, name) in types.iter().zip(names) {
-            let mut new_record = DescRecord {
-                logical_type: col_type.clone(),
-                sql_desc_base_column_name: name.clone(),
-                sql_desc_name: name.clone(),
-                sql_desc_label: name.clone(),
-                sql_desc_length: name.len() as SQLULEN,
-                sql_desc_unnamed: if name.is_empty() {
-                    SQL_UNNAMED
-                } else {
-                    SQL_NAMED
-                },
-                ..DescRecord::default()
-            };
-
-            let sql_type = api_info::find_related_sql_type(col_type.id);
-            if sql_type == SQL_INTERVAL {
-                // default mapping from INTERVAL -> SQL_INTERVAL_DAY_TO_SECOND
-                new_record.set_sql_desc_type(SQL_INTERVAL_DAY_TO_SECOND);
-            } else {
-                new_record.set_sql_desc_type(sql_type);
-            }
-
-            // unknown types (e.g. UUID) are cast to VARCHAR, see api_info
-            new_record.sql_desc_type_name = if sql_type == SQL_UNKNOWN_TYPE {
-                "VARCHAR".to_owned()
-            } else {
-                col_type.physical_type_name.clone()
-            };
-
-            if sql_type == SQL_DECIMAL || sql_type == SQL_NUMERIC {
-                // set_sql_desc_type initializes precision=38, scale=0 for both types; only DECIMAL types need their
-                // own precision/scale
-                if col_type.id == duckdb_neo::logical_type::LogicalTypeID::Decimal {
-                    // the descriptor fields are SQLSMALLINT: the width and scale of a wide DECIMAL saturate there,
-                    // while SQLDescribeCol and SQLColAttribute report them from the type
-                    new_record.sql_desc_precision =
-                        api_info::saturate_to_small_int(u64::from(col_type.decimal_width));
-                    new_record.sql_desc_scale =
-                        api_info::saturate_to_small_int(u64::from(col_type.decimal_scale));
-                }
-            } else if sql_type == SQL_TYPE_TIME || sql_type == SQL_TYPE_TIMESTAMP {
-                let precision = SQLSMALLINT::from(api_info::get_temporal_precision(col_type.id));
-                new_record.sql_desc_precision = precision;
-                // ODBC uses scale for fractional seconds
-                new_record.sql_desc_scale = precision;
-            }
-
-            new_record.sql_desc_display_size = api_info::get_display_size(col_type);
-            new_record.set_desc_unsigned_field(col_type);
-
-            // the name of DuckDB's system catalog
-            new_record.sql_desc_catalog_name = "system".to_owned();
-            // the schema of the column's table is not known: an empty string, as the ODBC docs allow
-            new_record.sql_desc_schema_name = String::new();
-
-            ird.records.push(new_record);
-        }
+    /// One bound column per IRD record, keeping the bindings of the columns that remain.
+    pub(crate) fn resize_bound_cols_to_ird(&mut self) {
+        let count = self.row_desc.imp().records.len();
+        self.bound_cols.resize_with(count, Default::default);
     }
 }

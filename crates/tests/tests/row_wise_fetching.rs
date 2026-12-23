@@ -100,17 +100,10 @@ fn test_row_wise_example_table(hstmt: SQLHSTMT) {
         );
 
         // Execute a statement to retrieve rows from the Orders table.
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT i AS OrderID, i::VARCHAR || 'SalesPerson' AS SalesPerson, i::VARCHAR || 'Status' AS Status \
-                 FROM range(10) t(i)"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "SELECT i AS OrderID, i::VARCHAR || 'SalesPerson' AS SalesPerson, i::VARCHAR || 'Status' AS Status \
+                 FROM range(10) t(i)",
         );
 
         execute_and_check!(
@@ -293,17 +286,10 @@ fn test_many_sql_types(hstmt: SQLHSTMT) {
             &raw mut (*first_row).date_len_or_ind
         );
 
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT i::bool::char, i::uint8, i::int8, i::double, i::numeric, i::varchar || '-Varchar',\
-                 ('200' || i::char || '-10-1' || i::char )::date FROM range(10) t(i)"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "SELECT i::bool::char, i::uint8, i::int8, i::double, i::numeric, i::varchar || '-Varchar',\
+                 ('200' || i::char || '-10-1' || i::char )::date FROM range(10) t(i)",
         );
 
         // Fetch the data using SQLFetchScroll which fetches the next rowset of data from the result set.
@@ -332,7 +318,7 @@ fn test_many_sql_types(hstmt: SQLHSTMT) {
             assert_eq!(row.n.scale, 3);
             assert_eq!(row.n.sign, 1);
             assert_eq!(
-                (row.n.val[0] as usize) | ((row.n.val[1] as usize) << 8),
+                usize::from(u16::from_le_bytes([row.n.val[0], row.n.val[1]])),
                 i * 1000
             );
             assert_ne!(row.vchar_len_or_ind, SQL_NO_DATA as SQLLEN);
@@ -350,38 +336,17 @@ fn test_many_sql_types(hstmt: SQLHSTMT) {
 
 #[test]
 fn test_row_wise_testing_and_sqlfetchscroll() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
-    unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-    }
+    let hstmt = alloc_statement(dbc);
 
     // Test taken from ODBC documentation
     test_row_wise_example_table(hstmt);
 
     test_many_sql_types(hstmt);
 
-    unsafe {
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
-    }
+    close_and_free_statement(hstmt);
 
     disconnect_from_database(env, dbc);
 }

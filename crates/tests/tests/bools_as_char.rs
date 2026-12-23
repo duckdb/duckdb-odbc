@@ -5,35 +5,16 @@ use duckdb_odbc_tests::*;
 fn test_bools_to_char_conversion() {
     let types_map = initialize_type_column_size_map();
 
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     // Connect to the database using SQLConnect
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        // Allocate a statement handle
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         initialize_database(hstmt);
 
         // A simple query with one text param
 
-        // Prepare a statement
-        execute_and_check!(
-            "SQLPrepare",
-            hstmt,
-            SQLPrepare,
-            hstmt,
-            convert_to_sqlchar("SELECT id, t, b FROM bool_table WHERE t = ?").as_mut_ptr(),
-            SQL_NTS
-        );
+        prepare(hstmt, "SELECT id, t, b FROM bool_table WHERE t = ?");
 
         // Bind param
         let mut param = convert_to_sqlchar("yes");
@@ -74,7 +55,7 @@ fn test_bools_to_char_conversion() {
         data_check(hstmt, 2, "yes");
         data_check(hstmt, 3, "true");
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
+        close_cursor(hstmt);
 
         // A simple query with one boolean param (passed as varchar)
 
@@ -97,15 +78,7 @@ fn test_bools_to_char_conversion() {
             &mut param_len
         );
 
-        // Execute
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar("SELECT id, t, b FROM bool_table WHERE b = ?").as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, "SELECT id, t, b FROM bool_table WHERE b = ?");
 
         // Fetch result
         metadata_check(
@@ -132,15 +105,7 @@ fn test_bools_to_char_conversion() {
             data_check(hstmt, 3, row[2]);
         }
 
-        // Free the statement handle
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

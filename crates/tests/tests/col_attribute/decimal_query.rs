@@ -67,29 +67,12 @@ const DECIMAL_TESTS: [DecimalTest; 6] = [
 
 #[test]
 fn test_sqlcolattribute_with_decimal_types_precision_and_scale() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // Test various decimal types with different precision and scale
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(DECIMAL_QUERY).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, DECIMAL_QUERY);
 
         let mut num_cols: SQLSMALLINT = 0;
         execute_and_check!(
@@ -179,14 +162,7 @@ fn test_sqlcolattribute_with_decimal_types_precision_and_scale() {
             assert_eq!(display_size, test.expected_precision as SQLLEN + 2);
         }
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -194,28 +170,11 @@ fn test_sqlcolattribute_with_decimal_types_precision_and_scale() {
 
 #[test]
 fn test_sqldescribecol_with_decimal_types_precision_and_scale() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
-        execute_and_check!(
-            "SQLExecDirect",
-            hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(DECIMAL_QUERY).as_mut_ptr(),
-            SQL_NTS
-        );
+        exec_sql(hstmt, DECIMAL_QUERY);
 
         let mut num_cols: SQLSMALLINT = 0;
         execute_and_check!(
@@ -275,14 +234,7 @@ fn test_sqldescribecol_with_decimal_types_precision_and_scale() {
             null_mut()
         );
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);
@@ -290,31 +242,14 @@ fn test_sqldescribecol_with_decimal_types_precision_and_scale() {
 
 #[test]
 fn test_numeric_type_mapping_numeric_vs_decimal() {
-    let mut hstmt: SQLHSTMT = SQL_NULL_HSTMT;
-
     let (env, dbc) = connect_to_database();
 
+    let hstmt = alloc_statement(dbc);
     unsafe {
-        execute_and_check!(
-            "SQLAllocHandle (HSTMT)",
-            hstmt,
-            SQLAllocHandle,
-            SQL_HANDLE_STMT,
-            dbc,
-            &mut hstmt
-        );
-
         // NUMERIC should behave the same as DECIMAL
-        execute_and_check!(
-            "SQLExecDirect",
+        exec_sql(
             hstmt,
-            SQLExecDirect,
-            hstmt,
-            convert_to_sqlchar(
-                "SELECT 123.45::NUMERIC(5,2) AS num_5_2, 123.45::DECIMAL(5,2) AS dec_5_2"
-            )
-            .as_mut_ptr(),
-            SQL_NTS
+            "SELECT 123.45::NUMERIC(5,2) AS num_5_2, 123.45::DECIMAL(5,2) AS dec_5_2",
         );
 
         let mut numeric_type: SQLLEN = NOT_WRITTEN;
@@ -409,14 +344,7 @@ fn test_numeric_type_mapping_numeric_vs_decimal() {
         assert_eq!(decimal_precision, 5);
         assert_eq!(decimal_scale, 2);
 
-        execute_and_check!("SQLFreeStmt (HSTMT)", hstmt, SQLFreeStmt, hstmt, SQL_CLOSE);
-        execute_and_check!(
-            "SQLFreeHandle (HSTMT)",
-            hstmt,
-            SQLFreeHandle,
-            SQL_HANDLE_STMT,
-            hstmt
-        );
+        close_and_free_statement(hstmt);
     }
 
     disconnect_from_database(env, dbc);

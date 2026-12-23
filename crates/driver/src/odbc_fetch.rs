@@ -12,7 +12,8 @@ use odbc_defs::*;
 use crate::api_info;
 use crate::common::OdbcResult;
 use crate::diagnostic::SqlState;
-use crate::handles::OdbcHandleStmt;
+use crate::handles::{OdbcBoundCol, OdbcHandleStmt};
+use crate::odbc_utils::write_if_not_null;
 use crate::statement_functions;
 
 const SINGLE_VALUE_FETCH: SQLULEN = 1;
@@ -190,6 +191,7 @@ impl OdbcFetch {
             let next_chunk = self.chunk_begins.partition_point(|&begin| begin <= row);
             self.current_chunk = Some(next_chunk - 1);
         }
+
         let idx = self.current_chunk.expect("set above");
         self.chunk_row = (row - self.chunk_begins[idx]) as i64;
         self.current_row = row as i64;
@@ -253,7 +255,8 @@ pub(crate) fn dummy_fetch(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
     if hstmt.retrieve_data != SQL_RD_OFF {
         return SQL_NEED_DATA;
     }
-    let array_size = hstmt.row_desc.ard().header.sql_desc_array_size;
+
+    let array_size = hstmt.row_desc.app().header.sql_desc_array_size;
     let fetcher = &hstmt.odbc_fetcher;
     let mut row_set_size = array_size as SQLLEN;
     if fetcher.chunk_row as SQLLEN + row_set_size > fetcher.row_count {
@@ -262,7 +265,8 @@ pub(crate) fn dummy_fetch(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
     if row_set_size <= 0 {
         return SQL_NO_DATA;
     }
-    let status_ptr = hstmt.row_desc.ird().header.sql_desc_array_status_ptr;
+
+    let status_ptr = hstmt.row_desc.imp().header.sql_desc_array_status_ptr;
     if !status_ptr.is_null() {
         // SAFETY: the application keeps SQL_ATTR_ROW_STATUS_PTR valid for the rowset size.
         unsafe {
@@ -280,7 +284,7 @@ pub(crate) fn dummy_fetch(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
 }
 
 fn set_row_status(hstmt: &mut OdbcHandleStmt, row_idx: usize, status: SQLUSMALLINT) {
-    let status_ptr = hstmt.row_desc.ird().header.sql_desc_array_status_ptr;
+    let status_ptr = hstmt.row_desc.imp().header.sql_desc_array_status_ptr;
     if !status_ptr.is_null() {
         // SAFETY: the application keeps SQL_ATTR_ROW_STATUS_PTR valid for the rowset size.
         unsafe { *status_ptr.add(row_idx) = status };
@@ -297,89 +301,97 @@ fn fetch_before_start_diag(hstmt: &mut OdbcHandleStmt) -> SQLRETURN {
 }
 
 // The tables "Cursor Positioning Rules" of SQLFetchScroll; positions there are 1-based, rowset_begin is 0-based.
+// The new rowset begin with SQL_SUCCESS or SQL_SUCCESS_WITH_INFO, else the return code.
 fn scroll_rowset_begin(
     hstmt: &mut OdbcHandleStmt,
     fetch_orientation: SQLSMALLINT,
     fetch_offset: SQLLEN,
-    new_rowset_begin: &mut i64,
-) -> SQLRETURN {
-    let rowset_size = hstmt.row_desc.ard().header.sql_desc_array_size as i64;
+) -> Result<(i64, SQLRETURN), SQLRETURN> {
+    let rowset_size = hstmt.row_desc.app().header.sql_desc_array_size as i64;
     let fetcher = &mut hstmt.odbc_fetcher;
     match fetch_orientation {
         SQL_FETCH_NEXT => {
             if fetcher.rowset_begin == ROWSET_AFTER_END {
-                return SQL_NO_DATA;
+                return Err(SQL_NO_DATA);
             }
             // the cursor moves by the rowset size of the previous fetch
-            *new_rowset_begin = if fetcher.rowset_begin == ROWSET_BEFORE_START {
+            let begin = if fetcher.rowset_begin == ROWSET_BEFORE_START {
                 0
             } else {
                 fetcher.rowset_begin + fetcher.last_rowset_size as i64
             };
-            SQL_SUCCESS
+            Ok((begin, SQL_SUCCESS))
         }
-        SQL_FETCH_PRIOR => {
-            if fetcher.rowset_begin == ROWSET_BEFORE_START {
-                return SQL_NO_DATA;
-            }
-            if fetcher.rowset_begin == ROWSET_AFTER_END {
-                // the last rowset: the size of the result set is needed
-                let ret = fetcher.fetch_all();
-                if ret != SQL_SUCCESS {
-                    return ret;
-                }
-                *new_rowset_begin = (fetcher.fetched_rows as i64 - rowset_size).max(0);
-                return SQL_SUCCESS;
-            }
-            if fetcher.rowset_begin == 0 {
-                fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return SQL_NO_DATA;
-            }
-            if fetcher.rowset_begin < rowset_size {
-                *new_rowset_begin = 0;
-                return fetch_before_start_diag(hstmt);
-            }
-            *new_rowset_begin = fetcher.rowset_begin - rowset_size;
-            SQL_SUCCESS
-        }
-        SQL_FETCH_ABSOLUTE => {
-            if fetch_offset == 0 {
-                fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return SQL_NO_DATA;
-            }
-            if fetch_offset > 0 {
-                // a row past the end of the result set positions the cursor after it, see fetch
-                *new_rowset_begin = fetch_offset as i64 - 1;
-                return SQL_SUCCESS;
-            }
-            // a negative offset counts from the end: the size of the result set is needed
-            let ret = fetcher.fetch_all();
-            if ret != SQL_SUCCESS {
-                return ret;
-            }
-            let rows_from_end = (-(fetch_offset + 1)) as usize + 1;
-            if rows_from_end <= fetcher.fetched_rows {
-                *new_rowset_begin = (fetcher.fetched_rows - rows_from_end) as i64;
-                return SQL_SUCCESS;
-            }
-            if rows_from_end as i64 > rowset_size {
-                fetcher.rowset_begin = ROWSET_BEFORE_START;
-                return SQL_NO_DATA;
-            }
-            *new_rowset_begin = 0;
-            fetch_before_start_diag(hstmt)
-        }
-        SQL_FETCH_FIRST => {
-            *new_rowset_begin = 0;
-            SQL_SUCCESS
-        }
-        _ => hstmt.set_diag(
+        SQL_FETCH_PRIOR => scroll_prior(hstmt, rowset_size),
+        SQL_FETCH_ABSOLUTE => scroll_absolute(hstmt, fetch_offset, rowset_size),
+        SQL_FETCH_FIRST => Ok((0, SQL_SUCCESS)),
+        _ => Err(hstmt.set_diag(
             SQL_ERROR,
             "SQLFetchScroll",
             "Fetch type out of range",
             SqlState::ST_HY106,
-        ),
+        )),
     }
+}
+
+fn scroll_prior(
+    hstmt: &mut OdbcHandleStmt,
+    rowset_size: i64,
+) -> Result<(i64, SQLRETURN), SQLRETURN> {
+    let fetcher = &mut hstmt.odbc_fetcher;
+    if fetcher.rowset_begin == ROWSET_BEFORE_START {
+        return Err(SQL_NO_DATA);
+    }
+    if fetcher.rowset_begin == ROWSET_AFTER_END {
+        // the last rowset: the size of the result set is needed
+        let ret = fetcher.fetch_all();
+        if ret != SQL_SUCCESS {
+            return Err(ret);
+        }
+        return Ok((
+            (fetcher.fetched_rows as i64 - rowset_size).max(0),
+            SQL_SUCCESS,
+        ));
+    }
+    if fetcher.rowset_begin == 0 {
+        fetcher.rowset_begin = ROWSET_BEFORE_START;
+        return Err(SQL_NO_DATA);
+    }
+    if fetcher.rowset_begin < rowset_size {
+        return Ok((0, fetch_before_start_diag(hstmt)));
+    }
+    Ok((fetcher.rowset_begin - rowset_size, SQL_SUCCESS))
+}
+
+fn scroll_absolute(
+    hstmt: &mut OdbcHandleStmt,
+    fetch_offset: SQLLEN,
+    rowset_size: i64,
+) -> Result<(i64, SQLRETURN), SQLRETURN> {
+    let fetcher = &mut hstmt.odbc_fetcher;
+    if fetch_offset == 0 {
+        fetcher.rowset_begin = ROWSET_BEFORE_START;
+        return Err(SQL_NO_DATA);
+    }
+    if fetch_offset > 0 {
+        // a row past the end of the result set positions the cursor after it, see fetch
+        return Ok((fetch_offset as i64 - 1, SQL_SUCCESS));
+    }
+    // a negative offset counts from the end: the size of the result set is needed
+    let ret = fetcher.fetch_all();
+    if ret != SQL_SUCCESS {
+        return Err(ret);
+    }
+
+    let rows_from_end = (-(fetch_offset + 1)) as usize + 1;
+    if rows_from_end <= fetcher.fetched_rows {
+        return Ok(((fetcher.fetched_rows - rows_from_end) as i64, SQL_SUCCESS));
+    }
+    if rows_from_end as i64 > rowset_size {
+        fetcher.rowset_begin = ROWSET_BEFORE_START;
+        return Err(SQL_NO_DATA);
+    }
+    Ok((0, fetch_before_start_diag(hstmt)))
 }
 
 /// Fetches the rowset at `fetch_orientation` / `fetch_offset` into the bound columns.
@@ -401,16 +413,11 @@ pub(crate) fn fetch(
     // SQLGetData starts over on the rows of the new rowset
     hstmt.odbc_fetcher.reset_last_fetched_variable_val();
 
-    let mut new_rowset_begin = 0;
-    let mut ret = scroll_rowset_begin(
-        hstmt,
-        fetch_orientation,
-        fetch_offset,
-        &mut new_rowset_begin,
-    );
-    if !SQL_SUCCEEDED(ret) {
-        return ret;
-    }
+    let (new_rowset_begin, mut ret) =
+        match scroll_rowset_begin(hstmt, fetch_orientation, fetch_offset) {
+            Ok(scrolled) => scrolled,
+            Err(ret) => return ret,
+        };
     let rowset_begin_row = new_rowset_begin as usize;
 
     if hstmt.odbc_fetcher.cursor_type == SQL_CURSOR_FORWARD_ONLY {
@@ -427,7 +434,7 @@ pub(crate) fn fetch(
         return fetch_ret;
     }
 
-    let rowset_size = hstmt.row_desc.ard().header.sql_desc_array_size;
+    let rowset_size = hstmt.row_desc.app().header.sql_desc_array_size;
     hstmt.odbc_fetcher.rowset_begin = new_rowset_begin;
     hstmt.odbc_fetcher.last_rowset_size = rowset_size;
 
@@ -445,7 +452,7 @@ pub(crate) fn fetch(
         hstmt.odbc_fetcher.set_current_row(row);
 
         let row_ret =
-            if hstmt.row_desc.ard().header.sql_desc_bind_type == SQL_BIND_BY_COLUMN as SQLINTEGER {
+            if hstmt.row_desc.app().header.sql_desc_bind_type == SQL_BIND_BY_COLUMN as SQLINTEGER {
                 column_wise(hstmt, rowset_idx)
             } else {
                 // the bind type is the length of a row of the application's row-wise buffer
@@ -462,7 +469,7 @@ pub(crate) fn fetch(
     }
 
     // SAFETY: the application keeps SQL_ATTR_ROWS_FETCHED_PTR writable.
-    unsafe { crate::odbc_utils::write_if_not_null(hstmt.rows_fetched_ptr, rowset_idx as SQLULEN) };
+    unsafe { write_if_not_null(hstmt.rows_fetched_ptr, rowset_idx as SQLULEN) };
     let fetcher = &mut hstmt.odbc_fetcher;
     fetcher.row_count = fetcher
         .row_count
@@ -478,10 +485,11 @@ fn column_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
         if !bound_col.is_bound() && !bound_col.is_varchar_bound() {
             continue;
         }
+
         let mut target_val_addr = bound_col.ptr;
         let mut target_len_addr = bound_col.strlen_or_ind;
 
-        if hstmt.row_desc.ard().header.sql_desc_array_size != SINGLE_VALUE_FETCH {
+        if hstmt.row_desc.app().header.sql_desc_array_size != SINGLE_VALUE_FETCH {
             // the application's buffers hold ONE rowset: index them by the row's position in the rowset
             let mut pointer_size = api_info::pointer_size_of(bound_col.target_type);
             if pointer_size < 0 {
@@ -497,35 +505,31 @@ fn column_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
             }
         }
 
-        // SAFETY: the application keeps the bound buffers valid for the rowset.
-        ret = unsafe {
-            statement_functions::get_data_stmt_result(
-                hstmt,
-                (col_idx + 1) as SQLUSMALLINT,
-                bound_col.target_type,
-                target_val_addr,
-                bound_col.len,
-                target_len_addr,
-            )
-        };
-        if !SQL_SUCCEEDED(ret) {
-            set_row_status(hstmt, rowset_idx, SQL_ROW_ERROR);
-        }
+        ret = fill_bound_column(
+            hstmt,
+            rowset_idx,
+            col_idx,
+            &bound_col,
+            target_val_addr,
+            target_len_addr,
+        );
     }
     ret
 }
 
 fn row_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
     let mut ret = SQL_SUCCESS;
-    let row_size = hstmt.row_desc.ard().header.sql_desc_bind_type as SQLULEN;
+    let row_size = hstmt.row_desc.app().header.sql_desc_bind_type as SQLULEN;
     set_row_status(hstmt, rowset_idx, SQL_ROW_SUCCESS);
     // the application's buffers hold ONE rowset: index them by the row's position in the rowset
     let row_offset = row_size.wrapping_mul(rowset_idx);
+
     for col_idx in 0..hstmt.bound_cols.len() {
         let bound_col = hstmt.bound_cols[col_idx];
         if !bound_col.is_bound() {
             continue;
         }
+
         let target_val_addr = bound_col.ptr.cast::<u8>().wrapping_add(row_offset).cast();
         // a column may be bound without a length/indicator buffer (NOT NULL, fixed width): offsetting a null pointer
         // would hand get_data a non-null garbage address from the second row on
@@ -538,20 +542,39 @@ fn row_wise(hstmt: &mut OdbcHandleStmt, rowset_idx: usize) -> SQLRETURN {
                 .wrapping_add(row_offset)
                 .cast()
         };
-        // SAFETY: the application keeps the bound buffers valid for the rowset.
-        ret = unsafe {
-            statement_functions::get_data_stmt_result(
-                hstmt,
-                (col_idx + 1) as SQLUSMALLINT,
-                bound_col.target_type,
-                target_val_addr,
-                bound_col.len,
-                target_len_addr,
-            )
-        };
-        if !SQL_SUCCEEDED(ret) {
-            set_row_status(hstmt, rowset_idx, SQL_ROW_ERROR);
-        }
+        ret = fill_bound_column(
+            hstmt,
+            rowset_idx,
+            col_idx,
+            &bound_col,
+            target_val_addr,
+            target_len_addr,
+        );
+    }
+    ret
+}
+
+fn fill_bound_column(
+    hstmt: &mut OdbcHandleStmt,
+    rowset_idx: usize,
+    col_idx: usize,
+    bound_col: &OdbcBoundCol,
+    target_val_addr: SQLPOINTER,
+    target_len_addr: *mut SQLLEN,
+) -> SQLRETURN {
+    // SAFETY: the application keeps the bound buffers valid for the rowset.
+    let ret = unsafe {
+        statement_functions::get_data_stmt_result(
+            hstmt,
+            (col_idx + 1) as SQLUSMALLINT,
+            bound_col.target_type,
+            target_val_addr,
+            bound_col.len,
+            target_len_addr,
+        )
+    };
+    if !SQL_SUCCEEDED(ret) {
+        set_row_status(hstmt, rowset_idx, SQL_ROW_ERROR);
     }
     ret
 }

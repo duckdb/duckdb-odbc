@@ -20,10 +20,12 @@ pub unsafe extern "system" fn SQLBindCol(
             // bookmark columns are not supported
             return SQL_ERROR;
         }
+
         let col_nr = usize::from(column_number);
         if col_nr > hstmt.bound_cols.len() {
             hstmt.bound_cols.resize_with(col_nr, Default::default);
         }
+
         let bound_col = &mut hstmt.bound_cols[col_nr - 1];
         bound_col.target_type = target_type;
         bound_col.ptr = target_value_ptr;

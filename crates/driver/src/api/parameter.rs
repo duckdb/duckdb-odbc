@@ -25,6 +25,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
         if parameter_number == 0 || parameter_number > stmt.parameter_count {
             return SQL_ERROR;
         }
+
         let param_type_id = stmt
             .parameter_types
             .get(parameter_number - 1)
@@ -58,6 +59,7 @@ pub unsafe extern "system" fn SQLNumParams(
         if parameter_count_ptr.is_null() {
             return SQL_ERROR;
         }
+
         let count = hstmt.stmt.as_ref().map_or(0, |stmt| stmt.parameter_count);
         // SAFETY: checked above.
         unsafe { parameter_count_ptr.write_unaligned(count as SQLSMALLINT) };
@@ -91,8 +93,8 @@ pub unsafe extern "system" fn SQLPutData(
         // SAFETY: the application passes its handle and data.
         unsafe {
             let hstmt = try_handle!(convert_hstmt_prepared(statement_handle));
-            // SQL_SUCCESS, whatever putting the data returns
-            let _ = hstmt.param_desc.put_data(data_ptr, str_len_or_ind_ptr);
+            // SQL_SUCCESS also when put_data has nowhere to store the data
+            hstmt.param_desc.put_data(data_ptr, str_len_or_ind_ptr);
         }
         SQL_SUCCESS
     })
