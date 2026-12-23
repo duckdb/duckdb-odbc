@@ -2,7 +2,6 @@
 /.vscode
 /.local
 /build
-/configure
 /target
 /scripts/__pycache__
 /test/stream/__pycache__

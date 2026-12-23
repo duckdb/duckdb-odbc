@@ -1,33 +1,49 @@
-.PHONY: all configure debug release test test_debug test_release unittest format-fix format-check clippy isql_test pyodbc_test clean clean_all
+.PHONY: all debug release test test_debug test_release unittest format-fix format-check clippy isql_test pyodbc_test clean
 
 PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
-# The driver is built like a Rust C API extension, but it is a plain cdylib: no metadata footer, no LOAD entrypoint.
-EXTENSION_NAME=duckdb_odbc
-TARGET_DUCKDB_VERSION=v2.1.0
+# Only used by pyodbc_test.
+PYTHON_BIN?=python3
 
-all: configure debug
+ifeq ($(OS),Windows_NT)
+	DRIVER_FILENAME=duckdb_odbc.dll
+else ifeq ($(shell uname -s),Darwin)
+	DRIVER_FILENAME=libduckdb_odbc.dylib
+else
+	DRIVER_FILENAME=libduckdb_odbc.so
+endif
 
-include extension-ci-tools/makefiles/c_api_extensions/base.Makefile
-include extension-ci-tools/makefiles/c_api_extensions/rust.Makefile
+CARGO_BUILD_FLAGS=--package duckdb_odbc
+CARGO_OUTPUT_DIR=$(or $(CARGO_TARGET_DIR),target)
 
-TARGET_INFO+=--package duckdb_odbc
+# RUST_TARGET cross-compiles the driver, for example RUST_TARGET=x86_64-apple-darwin.
+ifneq ($(RUST_TARGET),)
+	CARGO_BUILD_FLAGS+=--target $(RUST_TARGET)
+	CARGO_OUTPUT_DIR:=$(CARGO_OUTPUT_DIR)/$(RUST_TARGET)
+endif
 
 # BUNDLED=1 compiles DuckDB into the driver; otherwise libduckdb is linked (see .cargo/config.toml).
 CARGO_FEATURES=
 ifneq ($(BUNDLED),)
 	CARGO_FEATURES=--features bundled
-	TARGET_INFO+=$(CARGO_FEATURES)
+	CARGO_BUILD_FLAGS+=$(CARGO_FEATURES)
 endif
 
-configure: venv platform
+DEBUG_DRIVER=$(PROJ_DIR)build/debug/$(DRIVER_FILENAME)
+RELEASE_DRIVER=$(PROJ_DIR)build/release/$(DRIVER_FILENAME)
 
-# build/<profile>/libduckdb_odbc.so (duckdb_odbc.dll on Windows)
-debug: build_extension_library_debug
-release: build_extension_library_release
+all: debug
 
-DEBUG_DRIVER=$(PROJ_DIR)$(EXTENSION_BUILD_PATH)/debug/$(EXTENSION_LIB_FILENAME)
-RELEASE_DRIVER=$(PROJ_DIR)$(EXTENSION_BUILD_PATH)/release/$(EXTENSION_LIB_FILENAME)
+# build/<profile>/libduckdb_odbc.so (libduckdb_odbc.dylib on macOS, duckdb_odbc.dll on Windows)
+debug:
+	cargo build $(CARGO_BUILD_FLAGS)
+	mkdir -p build/debug
+	cp $(CARGO_OUTPUT_DIR)/debug/$(DRIVER_FILENAME) build/debug/
+
+release:
+	cargo build --release $(CARGO_BUILD_FLAGS)
+	mkdir -p build/release
+	cp $(CARGO_OUTPUT_DIR)/release/$(DRIVER_FILENAME) build/release/
 
 test: test_debug
 test_debug: debug unittest
@@ -45,9 +61,12 @@ ISQL_DRIVER?=$(DEBUG_DRIVER)
 isql_test:
 	$(PROJ_DIR)test/run_isql_tests.sh $(ISQL_DRIVER) $(ODBC_TEST_DIR)/isql
 
-pyodbc_test: check_configure
-	$(PYTHON_VENV_BIN) -m pip install pyodbc
-	PYTHON=$(PROJ_DIR)$(PYTHON_VENV_BIN) $(PROJ_DIR)test/run_pyodbc_tests.sh $(ISQL_DRIVER) $(ODBC_TEST_DIR)/pyodbc
+PYODBC_VENV=$(ODBC_TEST_DIR)/venv
+
+pyodbc_test:
+	$(PYTHON_BIN) -m venv $(PYODBC_VENV)
+	$(PYODBC_VENV)/bin/python3 -m pip install pyodbc
+	PYTHON=$(PYODBC_VENV)/bin/python3 $(PROJ_DIR)test/run_pyodbc_tests.sh $(ISQL_DRIVER) $(ODBC_TEST_DIR)/pyodbc
 
 format-fix:
 	cargo fmt --all
@@ -58,5 +77,6 @@ format-check:
 clippy:
 	cargo clippy --workspace --all-targets -- -D warnings
 
-clean: clean_build clean_rust
-clean_all: clean_configure clean
+clean:
+	rm -rf build
+	cargo clean

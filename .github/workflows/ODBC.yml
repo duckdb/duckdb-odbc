@@ -72,7 +72,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: true
           ref: ${{ inputs.git_ref }}
 
       - name: Cache
@@ -100,9 +99,9 @@ jobs:
             export PATH=\$CARGO_HOME/bin:\$PATH
             git config --global --add safe.directory '*'
             cd /duckdb
-            make configure release PYTHON_BIN=/opt/python/cp312-cp312/bin/python3
+            make release
             if [ \"\$SKIP_ODBC_TESTS\" != 'true' ]; then
-              make test_release PYTHON_BIN=/opt/python/cp312-cp312/bin/python3
+              make test_release
             fi
           "
 
@@ -154,7 +153,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: true
           ref: ${{ inputs.git_ref }}
 
       - uses: actions/setup-python@v5
@@ -170,7 +168,6 @@ jobs:
       - name: Build driver
         shell: bash
         run: |
-          make configure
           cargo build --release --package duckdb_odbc --features bundled --target ${{ matrix.rust_target }}
           mkdir -p build/release/bin
           cp target/${{ matrix.rust_target }}/release/duckdb_odbc.dll build/release/bin/
@@ -258,11 +255,9 @@ jobs:
         include:
           - arch: arm64
             rust_target: aarch64-apple-darwin
-            duckdb_platform: osx_arm64
             test: true
           - arch: amd64
             rust_target: x86_64-apple-darwin
-            duckdb_platform: osx_amd64
             test: false
     runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-macos-arm64' || 'macos-latest' }}
     env:
@@ -270,12 +265,10 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
       ODBCINST_STATIC: 1
       ODBCINST_LIB_DIR: ${{ github.workspace }}/build/unixodbc/build/lib
-      DUCKDB_PLATFORM: ${{ matrix.duckdb_platform }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: true
           ref: ${{ inputs.git_ref }}
 
       - uses: actions/setup-python@v5
@@ -292,7 +285,7 @@ jobs:
         shell: bash
         run: |
           rustup target add ${{ matrix.rust_target }}
-          make configure release
+          make release RUST_TARGET=${{ matrix.rust_target }}
 
       - name: List Dependencies
         run: otool -L ./build/release/libduckdb_odbc.dylib
@@ -339,7 +332,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: true
 
       - name: Dependencies
         run: |
@@ -369,7 +361,7 @@ jobs:
           cmake --build .
 
       - name: Build
-        run: make configure debug
+        run: make debug
 
       - name: Test ODBC
         run: make test_debug
