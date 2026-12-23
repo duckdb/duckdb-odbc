@@ -291,18 +291,14 @@ fn a_database_file_spills_next_to_itself() {
     let tmpdir = TempDirectory::new();
     let (env, dbc) = driver_connect_to_database(&format!("Database={}/spill.db", tmpdir.path));
     let hstmt = alloc_statement(dbc);
-    // DuckDB resolves symbolic links in the path, such as /var on macOS
-    let dir = if cfg!(windows) {
-        tmpdir.path.clone()
-    } else {
-        let resolved = std::fs::canonicalize(&tmpdir.path).unwrap();
-        resolved.to_str().unwrap().to_string()
-    };
-    check_query_value(
-        hstmt,
-        "SELECT current_setting('temp_directory')",
-        &format!("{dir}/spill.db.tmp"),
-    );
+    // DuckDB resolves symbolic links in the path, such as /var on macOS, and short names on Windows
+    let resolved = std::fs::canonicalize(&tmpdir.path)
+        .unwrap()
+        .join("spill.db.tmp");
+    let expected = resolved.to_str().unwrap();
+    // canonicalize() returns verbatim paths on Windows
+    let expected = expected.strip_prefix(r"\\?\").unwrap_or(expected);
+    check_query_value(hstmt, "SELECT current_setting('temp_directory')", expected);
     free_statement(hstmt);
     disconnect_from_database(env, dbc);
 }

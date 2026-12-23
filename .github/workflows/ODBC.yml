@@ -264,7 +264,6 @@ jobs:
         if: ${{ matrix.test && inputs.skip_tests != 'true' }}
         shell: bash
         run: |
-          python ./scripts/create_ini_reg.py
           # the target of the build, whose compiled DuckDB is reused
           DUCKDB_ODBC_DRIVER=$PWD/build/release/bin/duckdb_odbc.dll cargo test --release --target ${{ matrix.rust_target }} -p duckdb_odbc_tests
           cargo test --release --target ${{ matrix.rust_target }} -p duckdb_odbc -p odbc-defs
