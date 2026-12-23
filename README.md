@@ -50,6 +50,15 @@ cargo test -p duckdb_odbc_tests --test test_connect test_worker_threads   # one 
 `make isql_test` and `make pyodbc_test` use private `odbc.ini` / `odbcinst.ini` files under `build/odbc_test`;
 your own ODBC configuration is not touched.
 
+## Exported symbols
+
+The driver exports its `#[unsafe(no_mangle)]` functions only. `exported_symbols.txt` lists them, and CI fails when a
+driver exports anything else or misses one, so a new ODBC function must be added there too:
+
+```shell
+python3 scripts/check_exported_symbols.py build/release/libduckdb_odbc.so
+```
+
 ## Installing
 
 Linux and macOS: `linux_setup/unixodbc_setup.sh -u -D /path/to/libduckdb_odbc.so` registers the driver and a `DuckDB`

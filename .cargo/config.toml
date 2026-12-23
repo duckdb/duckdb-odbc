@@ -1,3 +1,8 @@
 # statically linking the C runtime on windows
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-Ctarget-feature=+crt-static"]
+
+# Without these DuckDB marks its C, C++ and ADBC APIs as dllexport, and the driver would export them on Windows.
+[env]
+CXXFLAGS_x86_64_pc_windows_msvc = "-DDUCKDB_STATIC_BUILD -DADBC_EXPORT="
+CXXFLAGS_aarch64_pc_windows_msvc = "-DDUCKDB_STATIC_BUILD -DADBC_EXPORT="

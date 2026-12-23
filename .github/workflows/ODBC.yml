@@ -152,9 +152,8 @@ jobs:
             make test_release
           '
 
-      - name: List Symbols
-        run: |
-          nm -gU ./build/release/libduckdb_odbc.so
+      - name: Check exported symbols
+        run: python3 scripts/check_exported_symbols.py build/release/libduckdb_odbc.so
 
       - name: Check jemalloc
         run: |
@@ -249,12 +248,12 @@ jobs:
           cmake -S winsetup -B build/winsetup -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=%CD%\build\release\bin
           cmake --build build/winsetup --config Release
 
-      - name: List Symbols
+      - name: Check exported symbols
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\${{ matrix.vcvars }}"
           dumpbin.exe /imports build\release\bin\duckdb_odbc.dll
-          dumpbin.exe /exports build\release\bin\duckdb_odbc.dll
+          python scripts\check_exported_symbols.py build\release\bin\duckdb_odbc.dll
 
       - name: Setup ODBC
         if: ${{ matrix.test && inputs.skip_tests != 'true' }}
@@ -386,8 +385,8 @@ jobs:
       - name: List Dependencies
         run: otool -L ./build/release/libduckdb_odbc.dylib
 
-      - name: List Symbols
-        run: nm -gU ./build/release/libduckdb_odbc.dylib
+      - name: Check exported symbols
+        run: python3 scripts/check_exported_symbols.py build/release/libduckdb_odbc.dylib
 
       - name: Check architecture
         shell: bash
