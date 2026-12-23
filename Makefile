@@ -1,4 +1,4 @@
-.PHONY: all debug release test test_debug test_release unittest format-fix format-check clippy isql_test pyodbc_test clean
+.PHONY: all debug release test test_debug test_release unittest unittest_release format-fix format-check clippy isql_test pyodbc_test clean
 
 PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
@@ -41,11 +41,13 @@ release:
 test: test_debug
 test_debug: debug unittest
 	DUCKDB_ODBC_DRIVER=$(DEBUG_DRIVER) cargo test --no-fail-fast -p duckdb_odbc_tests
-test_release: release unittest
+test_release: release unittest_release
 	DUCKDB_ODBC_DRIVER=$(RELEASE_DRIVER) cargo test --release --no-fail-fast -p duckdb_odbc_tests
 
 unittest:
 	cargo test -p duckdb_odbc -p odbc-defs
+unittest_release:
+	cargo test --release -p duckdb_odbc -p odbc-defs
 
 # isql and pyodbc through the unixODBC driver manager, with private odbc.ini / odbcinst.ini files.
 ODBC_TEST_DIR=$(PROJ_DIR)build/odbc_test

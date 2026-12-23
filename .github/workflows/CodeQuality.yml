@@ -39,6 +39,13 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-latest' }}
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # read by the cc crate, which compiles DuckDB, and by no other build
+      CC_x86_64_unknown_linux_gnu: ccache cc
+      CXX_x86_64_unknown_linux_gnu: ccache c++
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
 
     steps:
       - uses: actions/checkout@v4
@@ -47,8 +54,26 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update -y -q
-          sudo apt-get install -y -q unixodbc-dev libclang-dev
+          sudo apt-get install -y -q ccache unixodbc-dev libclang-dev
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-clippy-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-clippy-
+
       - name: Clippy
         run: |
           rustup component add clippy
+          ccache --zero-stats
           cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Save ccache
+        # also when clippy reports something: DuckDB is compiled by then
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}

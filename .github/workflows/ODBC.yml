@@ -50,6 +50,11 @@ env:
   GH_TOKEN: ${{ secrets.GH_TOKEN }}
   OVERRIDE_GIT_DESCRIBE: ${{ inputs.override_git_describe }}
   CARGO_TERM_COLOR: always
+  # The compiled DuckDB sources are cached with ccache (sccache on Windows). Each job saves its cache right after the
+  # build, so that a failed test does not lose it. A saved cache cannot be updated: every run saves a new one.
+  CCACHE_COMPRESS: 1
+  CCACHE_COMPILERCHECK: content
+  CCACHE_MAXSIZE: 1G
 
 jobs:
   odbc-linux:
@@ -72,8 +77,9 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.git_ref }}
 
-      - name: Cache
-        uses: actions/cache@v4
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             cargo-home/registry
@@ -81,26 +87,70 @@ jobs:
             target
           key: ${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
 
-      - name: Build and test
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-linux-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-linux-${{ matrix.arch }}-
+
+      - name: Start build container
         run: |
-          docker run                        \
+          docker run -d --name odbc-build   \
           -v.:/duckdb                       \
+          -w /duckdb                        \
           -e CARGO_HOME=/duckdb/cargo-home  \
-          -e SKIP_ODBC_TESTS=${{ inputs.skip_tests }} \
+          -e CC="ccache cc"                 \
+          -e CXX="ccache c++"               \
+          -e CCACHE_DIR=/duckdb/.ccache     \
+          -e CCACHE_COMPRESS                \
+          -e CCACHE_COMPILERCHECK           \
+          -e CCACHE_MAXSIZE                 \
           ${{ matrix.image }}               \
-          bash -c "
+          sleep infinity
+          docker exec odbc-build bash -c '
             set -e
             cat /etc/os-release
-            dnf install -y unixODBC-devel clang-devel
+            dnf install -y epel-release
+            dnf install -y ccache unixODBC-devel clang-devel
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
-            export PATH=\$CARGO_HOME/bin:\$PATH
-            git config --global --add safe.directory '*'
-            cd /duckdb
+            git config --global --add safe.directory "*"
+          '
+
+      - name: Build
+        run: |
+          docker exec odbc-build bash -c '
+            set -e
+            export PATH=$CARGO_HOME/bin:$PATH
+            ccache --zero-stats
             make release
-            if [ \"\$SKIP_ODBC_TESTS\" != 'true' ]; then
-              make test_release
-            fi
-          "
+            ccache --show-stats
+          '
+
+      - name: Save ccache
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Save cargo cache
+        if: ${{ steps.cargo-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            cargo-home/registry
+            cargo-home/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - name: Test
+        if: ${{ inputs.skip_tests != 'true' }}
+        run: |
+          docker exec odbc-build bash -c '
+            export PATH=$CARGO_HOME/bin:$PATH
+            make test_release
+          '
 
       - name: List Symbols
         run: |
@@ -146,6 +196,10 @@ jobs:
       AZURE_CODESIGN_ENDPOINT: https://eus.codesigning.azure.net/
       AZURE_CODESIGN_ACCOUNT: duckdb-signing-2
       AZURE_CODESIGN_PROFILE: duckdb-certificate-profile
+      # the cc crate, which compiles DuckDB, runs MSVC through it too
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: ${{ github.workspace }}\.sccache
+      SCCACHE_CACHE_SIZE: 1G
     steps:
       - uses: actions/checkout@v4
         with:
@@ -162,12 +216,31 @@ jobs:
           choco install wget zip -y --force --no-progress
           rustup target add ${{ matrix.rust_target }}
 
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Restore sccache
+        id: sccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .sccache
+          key: sccache-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sccache-windows-${{ matrix.arch }}-
+
       - name: Build driver
         shell: bash
         run: |
           cargo build --release --package duckdb_odbc --target ${{ matrix.rust_target }}
           mkdir -p build/release/bin
           cp target/${{ matrix.rust_target }}/release/duckdb_odbc.dll build/release/bin/
+          sccache --show-stats
+          sccache --stop-server
+
+      - name: Save sccache
+        uses: actions/cache/save@v4
+        with:
+          path: .sccache
+          key: ${{ steps.sccache.outputs.cache-primary-key }}
 
       - name: Build setup and installer
         shell: cmd
@@ -197,8 +270,9 @@ jobs:
         shell: bash
         run: |
           python ./scripts/create_ini_reg.py
-          DUCKDB_ODBC_DRIVER=$PWD/build/release/bin/duckdb_odbc.dll cargo test --release -p duckdb_odbc_tests
-          cargo test --release -p duckdb_odbc -p odbc-defs
+          # the target of the build, whose compiled DuckDB is reused
+          DUCKDB_ODBC_DRIVER=$PWD/build/release/bin/duckdb_odbc.dll cargo test --release --target ${{ matrix.rust_target }} -p duckdb_odbc_tests
+          cargo test --release --target ${{ matrix.rust_target }} -p duckdb_odbc -p odbc-defs
 
       - name: Test PyODBC
         if: ${{ matrix.test && inputs.skip_tests != 'true' }}
@@ -262,6 +336,12 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
       ODBCINST_STATIC: 1
       ODBCINST_LIB_DIR: ${{ github.workspace }}/build/unixodbc/build/lib
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # read by the cc crate, which compiles DuckDB, and by no other build
+      CC_aarch64_apple_darwin: ccache cc
+      CXX_aarch64_apple_darwin: ccache c++
+      CC_x86_64_apple_darwin: ccache cc
+      CXX_x86_64_apple_darwin: ccache c++
     steps:
       - uses: actions/checkout@v4
         with:
@@ -278,11 +358,30 @@ jobs:
           brew uninstall --ignore-dependencies unixodbc || true
           ./scripts/install_unixodbc.sh ${{ matrix.arch == 'amd64' && '--host=x86_64-apple-darwin CFLAGS="-arch x86_64"' || '' }}
 
+      - name: Install ccache
+        run: brew install ccache
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-macos-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-macos-${{ matrix.arch }}-
+
       - name: Build
         shell: bash
         run: |
           rustup target add ${{ matrix.rust_target }}
+          ccache --zero-stats
           make release RUST_TARGET=${{ matrix.rust_target }}
+          ccache --show-stats
+
+      - name: Save ccache
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: List Dependencies
         run: otool -L ./build/release/libduckdb_odbc.dylib
@@ -324,6 +423,11 @@ jobs:
     name: Client Tests
     runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-latest' }}
     needs: odbc-linux
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # read by the cc crate, which compiles DuckDB, and by no other build
+      CC_x86_64_unknown_linux_gnu: ccache cc
+      CXX_x86_64_unknown_linux_gnu: ccache c++
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -336,6 +440,7 @@ jobs:
           sudo dpkg-reconfigure man-db || true
           sudo apt-get update -y -q -o=Dpkg::Use-Pty=0
           sudo apt-get install -y -q -o=Dpkg::Use-Pty=0 \
+            ccache         \
             dotnet-sdk-8.0 \
             libclang-dev   \
             odbcinst       \
@@ -357,8 +462,25 @@ jobs:
           cmake -DNANODBC_DISABLE_TESTS=OFF ..
           cmake --build .
 
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-clients-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-clients-
+
       - name: Build
-        run: make debug
+        run: |
+          ccache --zero-stats
+          make debug
+          ccache --show-stats
+
+      - name: Save ccache
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Test ODBC
         run: make test_debug
