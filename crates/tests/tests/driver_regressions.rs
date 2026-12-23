@@ -10,7 +10,6 @@
 //! database (spilling to `.tmp`), reads the elements of a parameter array at the wrong offsets, writes past a negative
 //! buffer length or leaves the interval fields it does not set as they were.
 
-use std::ffi::CString;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -495,13 +494,15 @@ fn driver_connect_dsn(dbc: SQLHANDLE) -> SQLRETURN {
     }
 }
 
+// Not on Windows: it keeps the values as UTF-16, so the driver never sees the raw bytes.
+#[cfg(not(windows))]
 #[test]
 fn an_odbc_ini_value_that_is_not_utf8_is_refused() {
     let tmpdir = TempDirectory::new();
     let _odbc_ini = UserOdbcIni::new(&[("database", ":memory:")]);
     let mut database = format!("{}/caf", tmpdir.path).into_bytes();
     database.extend_from_slice(b"\xe9.db");
-    let database = CString::new(database).unwrap();
+    let database = std::ffi::CString::new(database).unwrap();
     let written = unsafe {
         odbc_defs::odbcinst::SQLWritePrivateProfileString(
             c"DuckDB".as_ptr(),
@@ -517,6 +518,28 @@ fn an_odbc_ini_value_that_is_not_utf8_is_refused() {
     // no database was created
     assert_eq!(std::fs::read_dir(&tmpdir.path).unwrap().count(), 0);
     free_connection(env, dbc);
+}
+
+// Whatever the system code page is
+#[cfg(windows)]
+#[test]
+fn a_registry_value_that_is_not_ascii_is_read() {
+    let tmpdir = TempDirectory::new();
+    let _odbc_ini = UserOdbcIni::new(&[("database", ":memory:")]);
+    let database = format!("{}/caf\u{e9}.db", tmpdir.path);
+    let written = unsafe {
+        odbc_defs::odbcinst::SQLWritePrivateProfileStringW(
+            convert_to_sqlwchar_nts("DuckDB").as_ptr(),
+            convert_to_sqlwchar_nts("database").as_ptr(),
+            convert_to_sqlwchar_nts(&database).as_ptr(),
+            convert_to_sqlwchar_nts("odbc.ini").as_ptr(),
+        )
+    };
+    assert_ne!(written, 0);
+
+    let (env, dbc) = driver_connect_to_database("DSN=DuckDB");
+    assert!(std::path::Path::new(&database).is_file());
+    disconnect_from_database(env, dbc);
 }
 
 #[test]

@@ -5,7 +5,9 @@
 pub(crate) mod session_init;
 
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString, c_char};
+#[cfg(not(windows))]
+use std::ffi::c_char;
+use std::ffi::{CStr, CString};
 use std::sync::OnceLock;
 
 use duckdb_neo::{
@@ -35,6 +37,9 @@ const ODBC_OPTIONS: [&str; 6] = [
     STREAM_RESULTS_OPTION,
 ];
 
+// The size of the buffer for a value of odbc.ini, in characters.
+const MAX_INI_VALUE_LEN: usize = 256;
+
 const ROW_DEL: char = ';';
 const KEY_VAL_DEL: char = '=';
 
@@ -51,6 +56,59 @@ const ANSI_CODEPAGE_OPTION: &str = "ansi_codepage";
 
 // Whether the query results are streamed: 'true' (default) or 'false'.
 const STREAM_RESULTS_OPTION: &str = "odbc_stream_results";
+
+/// The value of `key` in the section `dsn` of odbc.ini, `None` when it is missing or empty.
+#[cfg(not(windows))]
+fn read_ini_value(dsn: &CStr, key: &CStr) -> Result<Option<Vec<u8>>, ()> {
+    let mut buf = [0 as c_char; MAX_INI_VALUE_LEN];
+    // SAFETY: the strings are terminated, the buffer holds MAX_INI_VALUE_LEN bytes.
+    let read_size = unsafe {
+        odbc_defs::odbcinst::SQLGetPrivateProfileString(
+            dsn.as_ptr(),
+            key.as_ptr(),
+            c"".as_ptr(),
+            buf.as_mut_ptr(),
+            MAX_INI_VALUE_LEN as i32,
+            c"odbc.ini".as_ptr(),
+        )
+    };
+    match read_size {
+        0 => Ok(None),
+        ..0 => Err(()),
+        // SAFETY: the function terminates the value.
+        _ => Ok(Some(
+            unsafe { CStr::from_ptr(buf.as_ptr()) }.to_bytes().to_vec(),
+        )),
+    }
+}
+
+/// The value of `key` in the section `dsn` of odbc.ini, `None` when it is missing or empty. Windows keeps the entries
+/// in the registry as UTF-16, and its ANSI function returns them in the system code page, not in UTF-8.
+#[cfg(windows)]
+fn read_ini_value(dsn: &CStr, key: &CStr) -> Result<Option<Vec<u8>>, ()> {
+    let wide = |s: &CStr| widechar::utf8_to_utf16_lenient(s.to_bytes_with_nul()).0;
+    let (dsn, key, file) = (wide(dsn), wide(key), wide(c"odbc.ini"));
+    let mut buf = [0u16; MAX_INI_VALUE_LEN];
+    // SAFETY: the strings are terminated, the buffer holds MAX_INI_VALUE_LEN characters.
+    let read_size = unsafe {
+        odbc_defs::odbcinst::SQLGetPrivateProfileStringW(
+            dsn.as_ptr(),
+            key.as_ptr(),
+            [0].as_ptr(),
+            buf.as_mut_ptr(),
+            MAX_INI_VALUE_LEN as i32,
+            file.as_ptr(),
+        )
+    };
+    match read_size {
+        0 => Ok(None),
+        ..0 => Err(()),
+        _ => {
+            let len = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
+            Ok(Some(widechar::utf16_to_utf8_lenient(&buf[..len]).0))
+        }
+    }
+}
 
 /// The environment of every instance the driver creates: database files are shared within an environment.
 pub(crate) fn environment() -> OdbcResult<&'static Environment> {
@@ -313,36 +371,23 @@ impl<'a> Connect<'a> {
             .filter(|(_, seen)| !**seen)
             .map(|(key, _)| key.clone())
             .collect();
-        const MAX_VAL_LEN: usize = 256;
         for key in unset {
-            let mut char_val = [0 as c_char; MAX_VAL_LEN];
             let Ok(converted_key) = CString::new(key.as_str()) else {
                 continue;
             };
-            // SAFETY: the strings are terminated, the buffer holds MAX_VAL_LEN bytes.
-            let read_size = unsafe {
-                odbc_defs::odbcinst::SQLGetPrivateProfileString(
-                    dsn.as_ptr(),
-                    converted_key.as_ptr(),
-                    c"".as_ptr(),
-                    char_val.as_mut_ptr(),
-                    MAX_VAL_LEN as i32,
-                    c"odbc.ini".as_ptr(),
-                )
+            let value = match read_ini_value(&dsn, &converted_key) {
+                Ok(Some(value)) => value,
+                Ok(None) => continue,
+                Err(()) => {
+                    self.set_diag(
+                        SQL_ERROR,
+                        "Error reading from .odbc.ini",
+                        SqlState::ST_01S09,
+                    );
+                    return Ok(());
+                }
             };
-            if read_size == 0 {
-                continue;
-            } else if read_size < 0 {
-                self.set_diag(
-                    SQL_ERROR,
-                    "Error reading from .odbc.ini",
-                    SqlState::ST_01S09,
-                );
-                return Ok(());
-            }
-            // SAFETY: the function terminates the value.
-            let value = unsafe { CStr::from_ptr(char_val.as_ptr()) };
-            let value = match utf8_text(value.to_bytes()) {
+            let value = match utf8_text(&value) {
                 Ok(value) => value.to_owned(),
                 Err(error) => {
                     return Err(self.set_diag(SQL_ERROR, error.message(), SqlState::ST_HY000));
