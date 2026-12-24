@@ -1,18 +1,19 @@
 #!/bin/bash
+# Usage: run_pyodbc_tests.sh <path to libduckdb_odbc> <scratch directory>
+# Runs test/pyodbc-test.py through unixODBC with private odbc.ini / odbcinst.ini files; $PYTHON picks the
+# interpreter that has pyodbc installed.
 
 set -e
 
-#echo -e "[ODBC]\nTrace = yes\nTraceFile = /tmp/odbctrace\n\n[DuckDB Driver]\nDriver = "$(pwd)"/build/debug/libduckdb_odbc.so" > ~/.odbcinst.ini
-#echo -e "[DuckDB]\nDriver = DuckDB Driver\nDatabase=:memory:\n" > ~/.odbc.ini
+BASE_DIR=$(cd "$(dirname "$0")" && pwd)
+DRIVER_PATH=${1:?driver path required}
+WORK_DIR=${2:?scratch directory required}
 
-BASE_DIR=$(dirname $0)
+mkdir -p "$WORK_DIR"
+cd "$WORK_DIR"
 
-#Configuring ODBC files
-$BASE_DIR/../linux_setup/unixodbc_setup.sh -u -D $(pwd)/build/debug/libduckdb_odbc.so
+printf '[DuckDB Driver]\nDriver = %s\n' "$DRIVER_PATH" > odbcinst.ini
+printf '[DuckDB]\nDriver = DuckDB Driver\nDatabase = :memory:\n' > odbc.ini
+export ODBCSYSINI="$WORK_DIR" ODBCINSTINI=odbcinst.ini ODBCINI="$WORK_DIR/odbc.ini"
 
-export ASAN_OPTIONS=verify_asan_link_order=0
-
-python3 test/pyodbc-test.py
-if [[ $? != 0 ]]; then
-    exit 1;
-fi
+"${PYTHON:-python3}" "$BASE_DIR/pyodbc-test.py"

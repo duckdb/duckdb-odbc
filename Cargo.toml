@@ -1,0 +1,33 @@
+[workspace]
+members = ["crates/odbc-defs", "crates/driver", "crates/tests"]
+default-members = ["crates/driver"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# DuckDB is compiled into the driver from the sources bundled with duckdb-neo: its revision sets the DuckDB version.
+duckdb-neo = { git = "https://github.com/duckdb/duckdb-rs", rev = "55a62cda5333fb08e2987f00d66a01633644e013", default-features = false, features = [
+    "buildtime-bindgen",
+    "bundled-icu",
+    "bundled-json",
+    "bundled-parquet",
+    "jiff",
+] }
+# tz-system finds the client's time zone; tzdb-zoneinfo reads /usr/share/zoneinfo, tzdb-bundle-platform embeds the
+# database where the OS has none (Windows).
+jiff = { version = "1.1", default-features = false, features = [
+    "std",
+    "tz-system",
+    "tzdb-zoneinfo",
+    "tzdb-bundle-platform",
+] }
+odbc-defs = { path = "crates/odbc-defs" }
+
+[profile.release]
+lto = true
+strip = true

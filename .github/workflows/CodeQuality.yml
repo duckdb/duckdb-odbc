@@ -22,21 +22,58 @@ jobs:
   format-check:
     name: Format Check
     runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-slim' || 'ubuntu-latest' }}
-    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'vendoring-')) }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: |
-          python -m pip install --user --break-system-packages \
-            black==25.1.0        \
-            clang_format==11.0.1 \
-            cmake-format==0.6.13
-          export PATH=~/.local/bin:$PATH
-          python -m pip show black
-          python -m pip show cmake_format
-          python -m pip show clang_format
-          which clang-format
-          clang-format --version
-          make format-check-silent
+      - name: Rust format
+        run: |
+          rustup component add rustfmt
+          make format-check
+      - name: Python format
+        run: |
+          python -m pip install --user --break-system-packages black==25.1.0
+          ~/.local/bin/black --check --skip-string-normalization --line-length 120 scripts test
+
+  clippy:
+    name: Clippy
+    runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-latest' }}
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # read by the cc crate, which compiles DuckDB, and by no other build
+      CC_x86_64_unknown_linux_gnu: ccache cc
+      CXX_x86_64_unknown_linux_gnu: ccache c++
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo apt-get update -y -q
+          sudo apt-get install -y -q ccache unixodbc-dev libclang-dev
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-clippy-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-clippy-
+
+      - name: Clippy
+        run: |
+          rustup component add clippy
+          ccache --zero-stats
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Save ccache
+        # also when clippy reports something: DuckDB is compiled by then
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}

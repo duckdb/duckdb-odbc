@@ -1,28 +1,23 @@
 #!/bin/bash
+# Usage: run_isql_tests.sh <path to libduckdb_odbc> <scratch directory>
+# Runs test/isql-test.py through unixODBC's isql with private odbc.ini / odbcinst.ini files.
 
 set -e
 
-#echo -e "[ODBC]\nTrace = yes\nTraceFile = /tmp/odbctrace\n\n[DuckDB Driver]\nDriver = "$(pwd)"/build/debug/libduckdb_odbc.so" > ~/.odbcinst.ini
-#echo -e "[DuckDB]\nDriver = DuckDB Driver\nDatabase=test.db\n" > ~/.odbc.ini
+BASE_DIR=$(cd "$(dirname "$0")" && pwd)
+DRIVER_PATH=${1:?driver path required}
+WORK_DIR=${2:?scratch directory required}
 
-BASE_DIR=$(dirname $0)
+mkdir -p "$WORK_DIR"
+cd "$WORK_DIR"
+rm -f test.db
 
-if test -f test.db; then
-    rm test.db
-fi
+printf '[DuckDB Driver]\nDriver = %s\n' "$DRIVER_PATH" > odbcinst.ini
+printf '[DuckDB]\nDriver = DuckDB Driver\nDatabase = test.db\n' > odbc.ini
+export ODBCSYSINI="$WORK_DIR" ODBCINSTINI=odbcinst.ini ODBCINI="$WORK_DIR/odbc.ini"
 
-#Configuring ODBC files
-$BASE_DIR/../linux_setup/unixodbc_setup.sh -u -db test.db -D $(pwd)/build/debug/libduckdb_odbc.so
+python3 "$BASE_DIR/isql-test.py" isql
 
-export ASAN_OPTIONS=verify_asan_link_order=0
-
-python test/isql-test.py isql
-if [[ $? != 0 ]]; then
-    exit 1;
-fi
-    
-# running isql with the option -e
-rm test.db && python test/isql-test.py isql -e
-if [[ $? != 0 ]]; then
-    exit 1;
-fi
+# again with isql's -e option (SQLExecDirect instead of SQLPrepare + SQLExecute)
+rm -f test.db
+python3 "$BASE_DIR/isql-test.py" isql -e
