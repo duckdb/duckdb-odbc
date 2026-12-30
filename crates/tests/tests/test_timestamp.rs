@@ -661,6 +661,26 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
         SQL_ERROR
     );
 
+    // the end of the day is a TIME in DuckDB
+    let mut end_of_day = SQL_TIME_STRUCT {
+        hour: 24,
+        minute: 0,
+        second: 0,
+    };
+    odbc_check(
+        execute_with_parameter(
+            hstmt,
+            "SELECT ?::TIME::VARCHAR",
+            SQL_C_TYPE_TIME,
+            SQL_TYPE_TIME,
+            &mut end_of_day,
+            &mut param_len,
+        ),
+        "SQLExecute",
+        hstmt,
+    );
+    data_check(hstmt, 1, "24:00:00");
+
     fetch_values_before_1970_and_the_common_era(hstmt);
     fetch_infinite_values(hstmt);
 

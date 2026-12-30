@@ -155,12 +155,13 @@ pub(crate) mod time {
         second: i32,
         micros: i32,
     ) -> Result<i64, String> {
-        if !(0..=23).contains(&hour)
-            || !(0..=59).contains(&minute)
-            || !(0..=59).contains(&second)
-            || micros < 0
-            || i64::from(micros) >= MICROS_PER_SEC
-        {
+        // DuckDB's TIME includes the end of the day
+        let is_end_of_day = (hour, minute, second, micros) == (24, 0, 0, 0);
+        let is_within_day = (0..=23).contains(&hour)
+            && (0..=59).contains(&minute)
+            && (0..=59).contains(&second)
+            && (0..MICROS_PER_SEC).contains(&i64::from(micros));
+        if !is_within_day && !is_end_of_day {
             return Err(format!(
                 "Time out of range: {hour}:{minute}:{second}.{micros}"
             ));
@@ -436,9 +437,14 @@ mod tests {
                 micros: 4
             }
         );
+        assert_eq!(time::from_time(24, 0, 0, 0), Ok(86_400_000_000));
         assert_eq!(
-            time::from_time(24, 0, 0, 0),
-            Err("Time out of range: 24:0:0.0".to_owned())
+            time::from_time(24, 0, 0, 1),
+            Err("Time out of range: 24:0:0.1".to_owned())
+        );
+        assert_eq!(
+            time::from_time(24, 0, 1, 0),
+            Err("Time out of range: 24:0:1.0".to_owned())
         );
         assert_eq!(
             time::from_time(0, 0, 60, 0),
