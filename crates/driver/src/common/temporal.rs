@@ -248,7 +248,7 @@ pub(crate) mod timestamp {
         if !date::is_finite(days) {
             return Err("Date and time not in timestamp range".to_owned());
         }
-        try_from_parts(date::convert(days), time::convert(time_micros))
+        try_from_datetime(days, time_micros)
             .ok_or_else(|| "Date and time not in timestamp range".to_owned())
     }
 
@@ -467,6 +467,12 @@ mod tests {
         assert_eq!((t.hour, t.minute, t.second, t.micros), (3, 4, 5, 6));
         assert_eq!(timestamp::get_date(ts), days);
         assert_eq!(timestamp::get_time(ts), Ok(micros));
+        // the end of a day is the start of the next
+        let end_of_day = time::from_time(24, 0, 0, 0).unwrap();
+        assert_eq!(
+            timestamp::from_datetime(days, end_of_day),
+            timestamp::from_datetime(days + 1, 0)
+        );
         // before the epoch
         assert_eq!(timestamp::get_date(-1), -1);
         assert_eq!(timestamp::get_time(-1), Ok(interval::MICROS_PER_DAY - 1));
