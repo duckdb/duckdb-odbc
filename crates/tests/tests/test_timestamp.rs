@@ -605,7 +605,7 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
         timestamp(2023, 13, 1, 0, 0, 0, 0),
         timestamp(2023, 0, 1, 0, 0, 0, 0),
         timestamp(2023, 4, 31, 0, 0, 0, 0),
-        timestamp(2023, 1, 1, 24, 0, 0, 0),
+        timestamp(2023, 1, 1, 24, 0, 1, 0),
         timestamp(2023, 1, 1, 0, 60, 0, 0),
         timestamp(2023, 1, 1, 0, 0, 60, 0),
     ];
@@ -660,6 +660,44 @@ fn test_date_time_and_timestamp_conversions_at_the_edges_of_their_ranges() {
         ),
         SQL_ERROR
     );
+
+    // the end of the day is a TIME in DuckDB
+    let mut end_of_day = SQL_TIME_STRUCT {
+        hour: 24,
+        minute: 0,
+        second: 0,
+    };
+    odbc_check(
+        execute_with_parameter(
+            hstmt,
+            "SELECT ?::TIME::VARCHAR, ?::TIME",
+            SQL_C_TYPE_TIME,
+            SQL_TYPE_TIME,
+            &mut end_of_day,
+            &mut param_len,
+        ),
+        "SQLExecute",
+        hstmt,
+    );
+    data_check(hstmt, 1, "24:00:00");
+    let fetched = get_data(hstmt, 2, SQL_C_TYPE_TIME, unset_time());
+    assert_eq!((fetched.hour, fetched.minute, fetched.second), (24, 0, 0));
+
+    // in a TIMESTAMP it is the start of the next day
+    let mut end_of_day = timestamp(2023, 1, 1, 24, 0, 0, 0);
+    odbc_check(
+        execute_with_parameter(
+            hstmt,
+            "SELECT ?::TIMESTAMP::VARCHAR",
+            SQL_C_TYPE_TIMESTAMP,
+            SQL_TYPE_TIMESTAMP,
+            &mut end_of_day,
+            &mut param_len,
+        ),
+        "SQLExecute",
+        hstmt,
+    );
+    data_check(hstmt, 1, "2023-01-02 00:00:00");
 
     fetch_values_before_1970_and_the_common_era(hstmt);
     fetch_infinite_values(hstmt);

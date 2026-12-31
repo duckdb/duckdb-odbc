@@ -155,12 +155,13 @@ pub(crate) mod time {
         second: i32,
         micros: i32,
     ) -> Result<i64, String> {
-        if !(0..=23).contains(&hour)
-            || !(0..=59).contains(&minute)
-            || !(0..=59).contains(&second)
-            || micros < 0
-            || i64::from(micros) >= MICROS_PER_SEC
-        {
+        // DuckDB's TIME includes the end of the day
+        let is_end_of_day = (hour, minute, second, micros) == (24, 0, 0, 0);
+        let is_within_day = (0..=23).contains(&hour)
+            && (0..=59).contains(&minute)
+            && (0..=59).contains(&second)
+            && (0..MICROS_PER_SEC).contains(&i64::from(micros));
+        if !is_within_day && !is_end_of_day {
             return Err(format!(
                 "Time out of range: {hour}:{minute}:{second}.{micros}"
             ));
@@ -247,7 +248,7 @@ pub(crate) mod timestamp {
         if !date::is_finite(days) {
             return Err("Date and time not in timestamp range".to_owned());
         }
-        try_from_parts(date::convert(days), time::convert(time_micros))
+        try_from_datetime(days, time_micros)
             .ok_or_else(|| "Date and time not in timestamp range".to_owned())
     }
 
@@ -436,9 +437,14 @@ mod tests {
                 micros: 4
             }
         );
+        assert_eq!(time::from_time(24, 0, 0, 0), Ok(86_400_000_000));
         assert_eq!(
-            time::from_time(24, 0, 0, 0),
-            Err("Time out of range: 24:0:0.0".to_owned())
+            time::from_time(24, 0, 0, 1),
+            Err("Time out of range: 24:0:0.1".to_owned())
+        );
+        assert_eq!(
+            time::from_time(24, 0, 1, 0),
+            Err("Time out of range: 24:0:1.0".to_owned())
         );
         assert_eq!(
             time::from_time(0, 0, 60, 0),
@@ -461,6 +467,12 @@ mod tests {
         assert_eq!((t.hour, t.minute, t.second, t.micros), (3, 4, 5, 6));
         assert_eq!(timestamp::get_date(ts), days);
         assert_eq!(timestamp::get_time(ts), Ok(micros));
+        // the end of a day is the start of the next
+        let end_of_day = time::from_time(24, 0, 0, 0).unwrap();
+        assert_eq!(
+            timestamp::from_datetime(days, end_of_day),
+            timestamp::from_datetime(days + 1, 0)
+        );
         // before the epoch
         assert_eq!(timestamp::get_date(-1), -1);
         assert_eq!(timestamp::get_time(-1), Ok(interval::MICROS_PER_DAY - 1));
